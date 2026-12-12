@@ -5,7 +5,7 @@ Chat de programación con voz, en web y por API. Desplegado en Netlify (`tellai-
 | Función | Modelo | Vía |
 |---|---|---|
 | Chat / código (a elegir) | 11 modelos gratuitos (tabla abajo) | OpenRouter |
-| Voz a texto | `fish-audio/transcribe-2-pro:free`, con respaldo en modelos de chat con audio | OpenRouter |
+| Voz a texto | `meta/muse-ember-1.1:free` (por chat, con audio), respaldo `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` y `fish-audio/transcribe-2-pro:free` | OpenRouter |
 | Texto a voz | `fish-audio/s3-pro:free` | OpenRouter |
 | Cuentas, claves API, chats, ajustes | Firebase Realtime Database | REST con cuenta de servicio |
 
@@ -16,6 +16,7 @@ Los modelos no corren en Netlify: se llaman por API. La lista de modelos permiti
 - Cuentas con correo y contraseña (scrypt) o con Google; sesión en cookie HttpOnly de 30 días.
 - Chat con streaming, historial guardado por usuario, buscar, renombrar, borrar, exportar a Markdown, regenerar respuestas y copiar mensajes.
 - Respuestas con Markdown completo: negrita, cursiva, tachado, títulos, listas (anidadas y de tareas), citas, tablas con alineación, enlaces y bloques de código con botón de copiar.
+- Tema automático, oscuro o claro (botón en la barra lateral), resaltado de sintaxis en los bloques de código, pantalla de inicio con sugerencias y atajos: `Ctrl/Cmd+K` chat nuevo, `/` enfocar la caja.
 - Ajustes: instrucciones personalizadas que se añaden a todos tus chats y a las llamadas de API hechas con tus claves.
 - Selector de modelo en la cabecera del chat (se recuerda y se guarda por chat).
 - Botón de altavoz en cada respuesta: la lee en voz alta (texto a voz).
@@ -66,7 +67,7 @@ Todo pasa por **OpenRouter** con una sola clave (`OPENROUTER_API_KEY`):
 | Uso | Endpoint | Modelo |
 |---|---|---|
 | Chat | `POST /api/v1/chat/completions` | el elegido de la lista (por defecto el primero) |
-| Voz a texto | `POST /api/v1/audio/transcriptions` | `fish-audio/transcribe-2-pro:free` y, si falla o no oye nada, `meta/muse-ember-1.1:free` y `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` (aceptan audio por chat) |
+| Voz a texto | `POST /api/v1/chat/completions` con audio (`input_audio`) | `meta/muse-ember-1.1:free`; si falla o no oye nada, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` y por último `POST /api/v1/audio/transcriptions` con `fish-audio/transcribe-2-pro:free` |
 | Texto a voz | `POST /api/v1/audio/speech` (MP3) | `fish-audio/s3-pro:free` |
 
 Modelos de chat (todos con precio 0 de entrada y salida en el catálogo de OpenRouter; los de la lista se pueden ver en `GET /api/models`):
@@ -83,7 +84,7 @@ Modelos de chat (todos con precio 0 de entrada y salida en el catálogo de OpenR
 | `liquid/lfm-3-1.7b:free` | 262k | muy pequeño y rápido |
 | `openrouter/free` | 200k | automático: OpenRouter elige un modelo gratuito disponible |
 
-De los modelos gratuitos de voz a texto, `fish-audio/transcribe-2-pro:free` es el único con precio 0 en el catálogo. Por eso el respaldo usa modelos de chat con entrada de audio.
+`fish-audio/transcribe-2-pro:free` es el único modelo dedicado de voz a texto con precio 0 en el catálogo, y en la práctica no funcionaba, así que ahora es el último recurso. Los dos primeros son modelos de chat gratuitos que entienden audio: se les pide solo la transcripción. `STT_MODEL` cambia el modelo principal.
 
 Variables opcionales: `DEFAULT_CHAT_MODEL` (uno de la lista), `STT_MODEL`, `TTS_MODEL`.
 
@@ -141,6 +142,18 @@ curl https://tellai-web.netlify.app/api/speech \
   -H "Authorization: Bearer $TELLAI_KEY" -H "Content-Type: application/json" \
   -d '{"text":"Hola, soy TellAI"}' -o respuesta.mp3
 ```
+
+### Compatible con OpenAI
+
+Cualquier SDK o herramienta que hable el formato de OpenAI se conecta cambiando solo la URL base y la clave:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="https://tellai-web.netlify.app/api/v1", api_key="tk_...")
+r = client.chat.completions.create(model="meta/muse-ember-1.1:free", messages=[{"role": "user", "content": "Hola"}])
+```
+
+Rutas: `GET /api/v1/models`, `POST /api/v1/chat/completions` (con `stream`; los mensajes `system` pasan a ser instrucciones), `POST /api/v1/audio/transcriptions` (multipart con `file`) y `POST /api/v1/audio/speech` (MP3). Los errores salen como `{"error": {"message", "type", "code"}}`. Solo valen los modelos de `GET /api/v1/models`; el resto da `invalid_model`. Límite: 60 peticiones por minuto y clave.
 
 Respuesta de `/api/call`: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
 

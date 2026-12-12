@@ -3,7 +3,7 @@
 //   voz a texto (Whisper-style) -> /audio/transcriptions
 //   texto a voz -> /audio/speech
 import { httpErr } from "./http.mjs";
-import { defaultChatModel, isChatModel, sttModel, sttFallbacks, ttsModel } from "./models.mjs";
+import { defaultChatModel, isChatModel, sttModel, sttFallbacks, sttAudioChat, ttsModel } from "./models.mjs";
 
 const OPENROUTER = "https://openrouter.ai/api/v1";
 
@@ -135,7 +135,7 @@ async function sttDedicated(model, b64, format, language) {
 }
 
 /** Alternativa: un modelo de chat gratuito que acepta audio, al que se le pide solo la transcripción. */
-async function sttViaChat(model, b64, format) {
+async function sttViaChat(model, b64, format, language) {
   const res = await fetchRetry(`${OPENROUTER}/chat/completions`, {
     method: "POST",
     headers: headers({ "content-type": "application/json" }),
@@ -143,12 +143,13 @@ async function sttViaChat(model, b64, format) {
       model,
       max_tokens: 4096,
       temperature: 0,
+      reasoning: { effort: "low" }, // transcribir no necesita pensar: respuesta mas rapida
       messages: [
-        { role: "system", content: "You are a speech-to-text engine. Output ONLY the verbatim transcript of the audio, in the language spoken, with natural punctuation. No comments, no quotes, no translation. If there is no speech, output nothing." },
+        { role: "system", content: "You are a speech-to-text engine. Output ONLY the verbatim transcript of the audio, in the language spoken, with natural punctuation. No comments, no quotes, no translation. If there is no speech, output nothing." + (language ? ` The speaker most likely speaks the language with ISO code "${language}".` : "") },
         { role: "user", content: [{ type: "text", text: "Transcribe this audio." }, { type: "input_audio", input_audio: { data: b64, format } }] },
       ],
     }),
-  }, STT_OPTS);
+  }, { retries: 0, timeout: 15000 });
   if (!res.ok) throw await failure("Speech-to-text (chat)", model, res);
   const data = await res.json().catch(() => ({}));
   return String(data.choices?.[0]?.message?.content ?? "").trim();
@@ -165,7 +166,8 @@ export async function transcribe(bytes, mime = "audio/webm", { language } = {}) 
   const b64 = Buffer.from(bytes).toString("base64");
   const format = audioFormat(mime);
   const lang = typeof language === "string" && /^[a-z]{2}$/i.test(language) ? language.toLowerCase() : undefined;
-  const attempts = [[sttModel(), () => sttDedicated(sttModel(), b64, format, lang)], ...sttFallbacks().map((m) => [m, () => sttViaChat(m, b64, format)])];
+  const run = (m) => (sttAudioChat().includes(m) ? () => sttViaChat(m, b64, format, lang) : () => sttDedicated(m, b64, format, lang));
+  const attempts = [sttModel(), ...sttFallbacks()].map((m) => [m, run(m)]);
   let first, empty = false;
   const t0 = Date.now();
   for (const [model, run] of attempts) {

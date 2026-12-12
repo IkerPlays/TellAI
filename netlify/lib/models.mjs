@@ -22,10 +22,13 @@ export const isChatModel = (id) => CHAT_MODELS.some((m) => m.id === id);
 export const defaultChatModel = () =>
   isChatModel(process.env.DEFAULT_CHAT_MODEL) ? process.env.DEFAULT_CHAT_MODEL : CHAT_MODELS[0].id;
 
-// Voz a texto: primero el modelo dedicado; si falla (límite, formato, caída) se prueban modelos de chat
-// gratuitos que aceptan audio, pidiéndoles la transcripción.
-export const sttModel = () => process.env.STT_MODEL || "fish-audio/transcribe-2-pro:free";
-export const sttFallbacks = () => CHAT_MODELS.filter((m) => m.audio).map((m) => m.id);
+// Voz a texto. El único modelo dedicado gratuito (fish transcribe) falló en la práctica, así que el principal
+// es un modelo multimodal gratuito que entiende audio (se le pide la transcripción) y fish queda de respaldo.
+// STT_MODEL cambia el principal: si es un modelo de chat con audio de la lista se usa por chat; si no, por el endpoint de transcripción.
+export const STT_DEDICATED = "fish-audio/transcribe-2-pro:free";
+export const sttAudioChat = () => CHAT_MODELS.filter((m) => m.audio).map((m) => m.id);
+export const sttModel = () => process.env.STT_MODEL || sttAudioChat()[0];
+export const sttFallbacks = () => [...sttAudioChat(), STT_DEDICATED].filter((m) => m !== sttModel());
 export const ttsModel = () => process.env.TTS_MODEL || "fish-audio/s3-pro:free";
 
 /** Lo que ven la web y la API en GET /api/models. */
