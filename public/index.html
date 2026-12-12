@@ -1,24 +1,88 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
   <title>TellAI</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>TellAI</h1>
-    <button id="new" title="Nuevo chat">+ Nuevo chat</button>
-  </header>
-  <main id="log" aria-live="polite">
-    <p class="hint">Escribe o pulsa 🎤 para hablar. Pregúntame lo que quieras sobre código.</p>
-  </main>
-  <form id="form">
-    <button type="button" id="mic" title="Grabar voz" aria-label="Grabar voz">🎤</button>
-    <textarea id="input" rows="1" placeholder="Escribe un mensaje…" autofocus></textarea>
-    <button type="submit" id="send">Enviar</button>
-  </form>
-  <script src="app.js" type="module"></script>
+  <svg class="sprite" width="0" height="0" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12l14-7-5 14-2-6-7-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0014 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12l9-9M16 7l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <div id="app" hidden>
+    <aside id="sidebar">
+      <button id="new" class="btn primary"><svg class="ic"><use href="#i-plus"/></svg><span data-i18n="newChat"></span></button>
+      <nav id="chats" aria-label="Chats"></nav>
+      <div class="side-foot">
+        <label class="lang"><span data-i18n="language"></span><select id="lang"></select></label>
+        <button id="open-keys" class="btn"><svg class="ic"><use href="#i-key"/></svg><span data-i18n="apiKeys"></span></button>
+        <div class="user-row">
+          <span id="user-name"></span>
+          <button id="logout" class="icon" data-i18n-title="logout"><svg class="ic"><use href="#i-logout"/></svg></button>
+        </div>
+      </div>
+    </aside>
+    <div id="scrim"></div>
+    <section id="chat">
+      <header>
+        <button id="menu" class="icon" data-i18n-title="menu"><svg class="ic"><use href="#i-menu"/></svg></button>
+        <h1 id="title">TellAI</h1>
+      </header>
+      <main id="log" aria-live="polite"></main>
+      <form id="form" autocomplete="off">
+        <button type="button" id="mic" class="icon round" data-i18n-title="mic"><svg class="ic"><use href="#i-mic"/></svg></button>
+        <textarea id="input" rows="1" data-i18n-ph="placeholder" maxlength="20000"></textarea>
+        <button type="submit" id="send" class="icon round accent" data-i18n-title="send"><svg class="ic"><use href="#i-send"/></svg></button>
+      </form>
+    </section>
+  </div>
+
+  <dialog id="auth">
+    <h2>TellAI</h2>
+    <p class="muted" data-i18n="authIntro"></p>
+    <div class="tabs" role="tablist">
+      <button type="button" id="tab-login" class="tab active" data-i18n="login"></button>
+      <button type="button" id="tab-register" class="tab" data-i18n="register"></button>
+    </div>
+    <form id="auth-form">
+      <label id="name-row" hidden><span data-i18n="name"></span><input id="a-name" type="text" autocomplete="name" maxlength="50"></label>
+      <label><span data-i18n="email"></span><input id="a-email" type="email" autocomplete="email" required></label>
+      <label><span data-i18n="password"></span><input id="a-pass" type="password" autocomplete="current-password" minlength="8" required></label>
+      <p class="muted small" id="pass-hint" data-i18n="passwordHint" hidden></p>
+      <p class="error" id="auth-error" role="alert"></p>
+      <button type="submit" class="btn primary" id="auth-submit" data-i18n="login"></button>
+    </form>
+    <div class="auth-lang"><select id="lang-auth" aria-label="Language"></select></div>
+  </dialog>
+
+  <dialog id="keys">
+    <h2 data-i18n="apiKeys"></h2>
+    <p class="muted" data-i18n="keysIntro"></p>
+    <form id="key-form" class="row">
+      <input id="key-name" type="text" maxlength="40" data-i18n-ph="keyName">
+      <button type="submit" class="btn primary" data-i18n="createKey"></button>
+    </form>
+    <p class="error" id="keys-error" role="alert"></p>
+    <div id="new-key" class="notice" hidden>
+      <p data-i18n="keyCreated"></p>
+      <div class="row"><code id="new-key-value"></code><button type="button" class="btn" id="copy-key" data-i18n="copy"></button></div>
+    </div>
+    <ul id="key-list"></ul>
+    <h3 data-i18n="usage"></h3>
+    <div class="code"><div class="code-head"><span>bash</span><button type="button" class="copy" id="copy-example" data-i18n="copy"></button></div><pre><code id="example"></code></pre></div>
+    <div class="dialog-foot"><button type="button" class="btn" id="keys-close" data-i18n="close"></button></div>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
 </body>
 </html>

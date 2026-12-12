@@ -1,0 +1,86 @@
+// Cuentas, sesiones (cookie HttpOnly), claves de API, rate limit y comprobación de origen.
+import { randomBytes, createHash, scrypt, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+import { db } from "./db.mjs";
+import { httpErr, clientIp } from "./http.mjs";
+
+const scryptAsync = promisify(scrypt);
+const COOKIE = "tk_session";
+const SESSION_MS = 30 * 24 * 3600 * 1000;
+
+export const randomId = (bytes = 9) => randomBytes(bytes).toString("base64url");
+export const sha = (s) => createHash("sha256").update(s).digest("base64url");
+export const emailKey = (email) => Buffer.from(email).toString("base64url");
+
+export async function hashPassword(pw) {
+  const salt = randomBytes(16);
+  const hash = await scryptAsync(pw, salt, 32);
+  return `${salt.toString("base64url")}:${hash.toString("base64url")}`;
+}
+export async function verifyPassword(pw, stored) {
+  const [s, h] = String(stored || "").split(":");
+  const salt = Buffer.from(s || "AAAAAAAAAAAAAAAAAAAAAA", "base64url");
+  const expected = Buffer.from(h || "A".repeat(43), "base64url");
+  const actual = await scryptAsync(pw, salt, expected.length || 32);
+  return Boolean(h) && actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+// --- cookie de sesión -------------------------------------------------
+const parseCookies = (req) =>
+  Object.fromEntries((req.headers.get("cookie") || "").split(/;\s*/).filter(Boolean).map((c) => {
+    const i = c.indexOf("=");
+    return [c.slice(0, i), c.slice(i + 1)];
+  }));
+
+export const sessionCookie = (token, maxAge = SESSION_MS / 1000) =>
+  `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+
+export async function createSession(uid) {
+  const token = randomBytes(32).toString("base64url");
+  await db.put(`sessions/${sha(token)}`, { uid, exp: Date.now() + SESSION_MS });
+  return token;
+}
+
+/** Devuelve { uid, hash } de la sesión o lanza 401. */
+export async function requireUser(req) {
+  const token = parseCookies(req)[COOKIE];
+  if (!token) throw httpErr(401, "unauthorized", "Not signed in");
+  const hash = sha(token);
+  const s = await db.get(`sessions/${hash}`);
+  if (!s || s.exp < Date.now()) {
+    if (s) db.del(`sessions/${hash}`).catch(() => {});
+    throw httpErr(401, "unauthorized", "Session expired");
+  }
+  return { uid: s.uid, hash };
+}
+
+// --- origen (defensa CSRF adicional a SameSite=Strict) ----------------
+export function requireSameOrigin(req) {
+  const site = req.headers.get("sec-fetch-site");
+  if (site === "same-origin" || (site === "none" && req.method === "GET")) return;
+  const origin = req.headers.get("origin");
+  if (origin && new URL(origin).host === new URL(req.url).host) return;
+  throw httpErr(403, "forbidden", "Web only. Use /api/call with an API key from code.");
+}
+
+// --- rate limit en memoria (por instancia; mejor esfuerzo) -------------
+const hits = new Map();
+export function rateLimit(key, limit, windowMs = 60_000) {
+  const now = Date.now();
+  const arr = (hits.get(key) || []).filter((t) => now - t < windowMs);
+  if (arr.length >= limit) throw httpErr(429, "rate_limited", "Too many requests, slow down");
+  arr.push(now);
+  hits.set(key, arr);
+  if (hits.size > 5000) for (const [k, v] of hits) if (!v.length || now - v[v.length - 1] > windowMs) hits.delete(k);
+}
+export const rateLimitIp = (req, scope, limit, windowMs) => rateLimit(`${scope}:${clientIp(req)}`, limit, windowMs);
+
+// --- claves de API ----------------------------------------------------
+/** Valida "Authorization: Bearer tk_..." y devuelve { uid, id }. */
+export async function requireApiKey(req) {
+  const given = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!given.startsWith("tk_")) throw httpErr(401, "invalid_key", "Invalid or missing API key");
+  const rec = await db.get(`apiKeys/${sha(given)}`);
+  if (!rec) throw httpErr(401, "invalid_key", "Invalid or missing API key");
+  return rec;
+}

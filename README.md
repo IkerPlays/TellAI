@@ -1,29 +1,54 @@
 # TellAI
 
-Web + API sobre Netlify (`tellai-web.netlify.app`).
+Chat de programación con voz, en web y por API. Desplegado en Netlify (`tellai-web.netlify.app`).
 
 | Función | Modelo | Vía |
 |---|---|---|
 | Código / chat | `Qwen/Qwen3-Coder-30B-A3B-Instruct` | Hugging Face Inference Providers |
 | Voz a texto | Whisper (`openai/whisper-large-v3-turbo`) | Hugging Face Inference Providers |
+| Cuentas, claves API, chats | Firebase Realtime Database | REST con cuenta de servicio |
 
-Un solo secreto (`HF_TOKEN`) cubre los dos modelos. Los modelos no corren en Netlify (30B no cabe en una función); se llaman por API.
+Los modelos no corren en Netlify (un 30B no cabe en una función): se llaman por API.
 
-## Configuración en Netlify
+## Funciones
 
-Site settings → Environment variables:
+- Cuentas con correo y contraseña (scrypt, sesión en cookie HttpOnly de 30 días).
+- Chat con streaming, historial guardado por usuario, renombrar y borrar chats.
+- Botón de micrófono: graba, transcribe con Whisper y escribe el texto en la caja.
+- Crear y revocar API keys desde la web (hasta 10 por usuario), con contador de uso.
+- Interfaz en 6 idiomas: es, en, fr, de, pt, it (detecta el del navegador).
+- Tema claro y oscuro automático, responsive.
 
-- `HF_TOKEN`: token de https://huggingface.co/settings/tokens (permiso *Make calls to Inference Providers*)
-- `TELLAI_API_KEYS`: claves para `/api/call`, separadas por coma (inventa las tuyas, p. ej. `openssl rand -hex 24`)
-- Opcionales: `CODER_MODEL`, `STT_MODEL`
+## Configuración
 
-## Web
+### 1. Firebase Realtime Database
 
-Chat con streaming y botón 🎤 (graba, transcribe con Whisper y pone el texto en la caja). Endpoints internos `/api/chat` y `/api/transcribe`: solo aceptan peticiones del mismo origen.
+1. Crea un proyecto en Firebase y activa **Realtime Database**.
+2. En la pestaña **Reglas** pega el contenido de `database.rules.json` (deniega todo acceso de clientes; solo el servidor entra con la cuenta de servicio).
+3. Project settings, Service accounts, **Generate new private key**. Del JSON necesitas `client_email` y `private_key`.
 
-## API para código: `POST /api/call`
+### 2. Variables de entorno en Netlify
 
-Cabecera `Authorization: Bearer <clave>`.
+Site settings, Environment variables:
+
+| Variable | Valor |
+|---|---|
+| `HF_TOKEN` | Token de Hugging Face con permiso *Make calls to Inference Providers* |
+| `FIREBASE_DB_URL` | URL de la base, p. ej. `https://TU-PROYECTO-default-rtdb.firebaseio.com` |
+| `FIREBASE_CLIENT_EMAIL` | `client_email` de la cuenta de servicio |
+| `FIREBASE_PRIVATE_KEY` | `private_key` completa (con los `\n`) |
+| `CODER_MODEL`, `STT_MODEL` | Opcionales, para cambiar de modelo |
+
+(Alternativa: una sola variable `FIREBASE_SERVICE_ACCOUNT` con el JSON entero. Netlify limita el total de variables a 4 KB, por eso se recomiendan las dos separadas.)
+
+### 3. Desplegar
+
+Conecta el repo a Netlify; `netlify.toml` ya define `public/` y `netlify/functions/`.
+
+## Usar la API desde código
+
+1. Entra en la web, pulsa **API keys** y crea una clave (se muestra una sola vez).
+2. Llama a `POST /api/call` con `Authorization: Bearer tk_...`.
 
 ```bash
 # Texto
@@ -31,14 +56,33 @@ curl https://tellai-web.netlify.app/api/call \
   -H "Authorization: Bearer $TELLAI_KEY" -H "Content-Type: application/json" \
   -d '{"prompt":"Escribe un fizzbuzz en Python"}'
 
-# Audio (se transcribe y la transcripción se usa como prompt)
+# Audio: se transcribe y la transcripción se usa como prompt
 curl https://tellai-web.netlify.app/api/call \
   -H "Authorization: Bearer $TELLAI_KEY" \
   -F audio=@pregunta.wav
 ```
 
-También acepta `messages` (historial `[{role, content}]`) y `audio_base64` + `audio_mime` en JSON.
+También acepta `messages` (`[{role, content}]`) y `audio_base64` + `audio_mime` en JSON.
 
 Respuesta: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
 
-Límites: audio ≤ 10 MB, 40 mensajes, ~60k caracteres.
+Límites: audio hasta 10 MB, 30 mensajes de contexto, 30 llamadas por minuto y clave.
+
+## Estructura de datos (Firebase)
+
+```
+users/{uid}                 cuenta (contraseña con hash scrypt)
+emailIndex/{email-b64}      uid
+sessions/{sha256(token)}    { uid, exp }
+apiKeys/{sha256(clave)}     { uid, id }
+userKeys/{uid}/{id}         { name, prefix, createdAt, lastUsed, uses }
+chatIndex/{uid}/{chatId}    { title, updatedAt }
+chatData/{uid}/{chatId}     [ {role, content}, ... ]
+```
+
+Las claves y los tokens de sesión solo se guardan como hash SHA-256.
+
+## Notas
+
+- El límite de peticiones es en memoria por instancia de función (mejor esfuerzo). Para un límite estricto hace falta un almacén compartido.
+- Las funciones de Netlify tienen límite de tiempo; el chat usa streaming, pero `/api/call` devuelve la respuesta completa y puede cortarse en respuestas muy largas.
