@@ -1,6 +1,88 @@
 {
   "rules": {
     ".read": false,
-    ".write": false
+    ".write": false,
+
+    "users": {
+      "$uid": {
+        ".validate": "newData.hasChildren(['id', 'email', 'createdAt'])",
+        "id": { ".validate": "newData.isString() && newData.val() === $uid" },
+        "email": { ".validate": "newData.isString() && newData.val().length <= 320" },
+        "name": { ".validate": "newData.isString() && newData.val().length <= 50" },
+        "pass": { ".validate": "newData.isString() && newData.val().length <= 200" },
+        "googleId": { ".validate": "newData.isString() && newData.val().length <= 200" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "emailIndex": {
+      "$emailKey": { ".validate": "newData.isString() && newData.val().length <= 40" }
+    },
+
+    "sessions": {
+      "$hash": {
+        ".validate": "newData.hasChildren(['uid', 'exp'])",
+        "uid": { ".validate": "newData.isString()" },
+        "exp": { ".validate": "newData.isNumber()" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "userSessions": {
+      "$uid": {
+        "$hash": { ".validate": "newData.isNumber()" }
+      }
+    },
+
+    "apiKeys": {
+      "$hash": {
+        ".validate": "newData.hasChildren(['uid', 'id'])",
+        "uid": { ".validate": "newData.isString()" },
+        "id": { ".validate": "newData.isString()" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "userKeys": {
+      "$uid": {
+        "$keyId": {
+          ".validate": "newData.hasChildren(['name', 'prefix', 'hash', 'createdAt'])",
+          "name": { ".validate": "newData.isString() && newData.val().length <= 40" },
+          "prefix": { ".validate": "newData.isString() && newData.val().length <= 12" },
+          "hash": { ".validate": "newData.isString()" },
+          "createdAt": { ".validate": "newData.isNumber()" },
+          "lastUsed": { ".validate": "newData.isNumber()" },
+          "uses": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+
+    "chatIndex": {
+      "$uid": {
+        "$chatId": {
+          ".validate": "newData.hasChildren(['title', 'updatedAt'])",
+          "title": { ".validate": "newData.isString() && newData.val().length <= 80" },
+          "updatedAt": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+
+    "chatData": {
+      "$uid": {
+        "$chatId": {
+          "$i": {
+            ".validate": "$i.matches(/^[0-9]+$/) && newData.hasChildren(['role', 'content'])",
+            "role": { ".validate": "newData.val() === 'user' || newData.val() === 'assistant'" },
+            "content": { ".validate": "newData.isString() && newData.val().length <= 100000" },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    },
+
+    "$other": { ".validate": false }
   }
 }
