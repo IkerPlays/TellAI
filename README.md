@@ -160,7 +160,9 @@ client = OpenAI(base_url="https://tellai-web.netlify.app/api/v1", api_key="tk_..
 r = client.chat.completions.create(model="meta/muse-ember-1.1:free", messages=[{"role": "user", "content": "Hola"}])
 ```
 
-Rutas: `GET /api/v1/models`, `POST /api/v1/chat/completions` (con `stream`; los mensajes `system` pasan a ser instrucciones), `POST /api/v1/audio/transcriptions` (multipart con `file`) y `POST /api/v1/audio/speech` (MP3). Los errores salen como `{"error": {"message", "type", "code"}}`. Solo valen los modelos de `GET /api/v1/models`; el resto da `invalid_model`. Límite: 60 peticiones por minuto y clave.
+Rutas: `GET /api/v1/models`, `POST /api/v1/chat/completions` (con `stream`; los mensajes `system` pasan a ser instrucciones), `POST /api/v1/audio/transcriptions` (multipart con `file`) y `POST /api/v1/audio/speech` (MP3). **Llamadas a funciones (herramientas):** `chat/completions` acepta `tools`, `tool_choice`, mensajes `assistant` con `tool_calls` y mensajes `role: "tool"`, así que sirve para agentes (por ejemplo el asistente de IA de Godot, proveedor *Custom (OpenAI-compatible)* con URL `https://tellai-web.netlify.app/api/v1`). Con `tools` el `system` del cliente se envía tal cual al modelo. Sin `stream`, la respuesta se emite como JSON válido con espacios de relleno cada 4 s para no cortar la conexión mientras el modelo piensa.
+
+Los errores salen como `{"error": {"message", "type", "code"}}`. Solo valen los modelos de `GET /api/v1/models`; el resto da `invalid_model`. Límite: 60 peticiones por minuto y clave.
 
 Respuesta de `/api/call`: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
 

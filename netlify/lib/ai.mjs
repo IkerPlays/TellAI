@@ -89,18 +89,21 @@ async function failure(label, model, res, provider = "openrouter") {
 }
 
 /** Chat con el modelo elegido (con stream devuelve la Response de OpenRouter). */
-export async function chatUpstream(messages, { model, stream = false, maxTokens, temperature, instructions } = {}) {
+// Opciones extra (puente OpenAI): systemRaw = prompt del sistema del cliente tal cual (sin el de TellAI);
+// tools/toolChoice = llamadas a funciones, que se reenvian al modelo.
+export async function chatUpstream(messages, { model, stream = false, maxTokens, temperature, instructions, systemRaw, tools, toolChoice } = {}) {
   const id = resolveModel(model);
   const res = await fetchRetry(`${OPENROUTER}/chat/completions`, {
     method: "POST",
     headers: headers({ "content-type": "application/json" }),
     body: JSON.stringify({
       model: id,
-      messages: [{ role: "system", content: systemPrompt(instructions) }, ...messages],
+      messages: [{ role: "system", content: typeof systemRaw === "string" && systemRaw ? systemRaw : systemPrompt(instructions) }, ...messages],
       stream,
       // Los modelos de razonamiento gastan parte de este límite pensando: se deja margen.
-      max_tokens: clamp(maxTokens, 1, 16384, 4096),
+      max_tokens: clamp(maxTokens, 1, 16384, tools ? 8192 : 4096),
       temperature: clamp(temperature, 0, 2, 0.4),
+      ...(tools ? { tools, tool_choice: toolChoice ?? "auto" } : {}),
     }),
   });
   if (!res.ok) throw await failure("Chat model", id, res);
