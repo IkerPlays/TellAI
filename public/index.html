@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TellAI</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>TellAI</h1>
+    <button id="new" title="Nuevo chat">+ Nuevo chat</button>
+  </header>
+  <main id="log" aria-live="polite">
+    <p class="hint">Escribe o pulsa 🎤 para hablar. Pregúntame lo que quieras sobre código.</p>
+  </main>
+  <form id="form">
+    <button type="button" id="mic" title="Grabar voz" aria-label="Grabar voz">🎤</button>
+    <textarea id="input" rows="1" placeholder="Escribe un mensaje…" autofocus></textarea>
+    <button type="submit" id="send">Enviar</button>
+  </form>
+  <script src="app.js" type="module"></script>
+</body>
+</html>
