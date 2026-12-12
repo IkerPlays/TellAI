@@ -5,7 +5,7 @@ Chat de programación con voz, en web y por API. Desplegado en Netlify (`tellai-
 | Función | Modelo | Vía |
 |---|---|---|
 | Chat / código (a elegir) | 11 modelos gratuitos (tabla abajo) | OpenRouter |
-| Voz a texto | `meta/muse-ember-1.1:free` (por chat, con audio), respaldo `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` y `fish-audio/transcribe-2-pro:free` | OpenRouter |
+| Voz a texto | **Whisper** (OpenAI, código abierto): en el navegador sin clave, o en Groq con `GROQ_API_KEY` | navegador / Groq |
 | Texto a voz | `fish-audio/s3-pro:free` | OpenRouter |
 | Cuentas, claves API, chats, ajustes | Firebase Realtime Database | REST con cuenta de servicio |
 
@@ -44,6 +44,7 @@ Site settings, Environment variables:
 | `FIREBASE_CLIENT_EMAIL` | `client_email` de la cuenta de servicio |
 | `FIREBASE_PRIVATE_KEY` | `private_key` completa (con los `\n`) |
 | `FIREBASE_PROJECT_ID` | Opcional: por defecto se toma del correo de la cuenta de servicio |
+| `GROQ_API_KEY` | Opcional: Whisper en el servidor con Groq (ver *Voz a texto*) |
 | `DEFAULT_CHAT_MODEL`, `STT_MODEL`, `TTS_MODEL` | Opcionales (ver *Modelos*) |
 
 (Alternativa: una sola variable `FIREBASE_SERVICE_ACCOUNT` con el JSON entero. Netlify limita el total de variables a 4 KB, por eso se recomiendan las dos separadas.)
@@ -67,7 +68,7 @@ Todo pasa por **OpenRouter** con una sola clave (`OPENROUTER_API_KEY`):
 | Uso | Endpoint | Modelo |
 |---|---|---|
 | Chat | `POST /api/v1/chat/completions` | el elegido de la lista (por defecto el primero) |
-| Voz a texto | `POST /api/v1/chat/completions` con audio (`input_audio`) | `meta/muse-ember-1.1:free`; si falla o no oye nada, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` y por último `POST /api/v1/audio/transcriptions` con `fish-audio/transcribe-2-pro:free` |
+| Voz a texto | ver *Voz a texto* abajo | Whisper |
 | Texto a voz | `POST /api/v1/audio/speech` (MP3) | `fish-audio/s3-pro:free` |
 
 Modelos de chat (todos con precio 0 de entrada y salida en el catálogo de OpenRouter; los de la lista se pueden ver en `GET /api/models`):
@@ -84,7 +85,13 @@ Modelos de chat (todos con precio 0 de entrada y salida en el catálogo de OpenR
 | `liquid/lfm-3-1.7b:free` | 262k | muy pequeño y rápido |
 | `openrouter/free` | 200k | automático: OpenRouter elige un modelo gratuito disponible |
 
-`fish-audio/transcribe-2-pro:free` es el único modelo dedicado de voz a texto con precio 0 en el catálogo, y en la práctica no funcionaba, así que ahora es el último recurso. Los dos primeros son modelos de chat gratuitos que entienden audio: se les pide solo la transcripción. `STT_MODEL` cambia el modelo principal.
+### Voz a texto (Whisper, código abierto y gratis)
+
+Los modelos de transcripción de OpenRouter son de pago (el único gratuito, `fish-audio/transcribe-2-pro:free`, no funcionó), así que la voz va por **Whisper**:
+
+- **En el navegador (por defecto, sin clave ni coste):** `onnx-community/whisper-base` ejecutado con Transformers.js y ONNX Runtime (WASM) en un Web Worker. El audio no sale del dispositivo. El tiempo de ejecución va incluido en `public/vendor/whisper/` (licencia Apache-2.0 / MIT); los pesos (~80 MB) se descargan de huggingface.co la primera vez (mientras grabas) y quedan en la caché del navegador. Usa el idioma de la interfaz para transcribir.
+- **En el servidor, con Groq (opcional, rápido):** si defines `GROQ_API_KEY` (clave gratuita, sin tarjeta, en https://console.groq.com/keys), `/api/transcribe`, `/api/call` y `/api/v1/audio/transcriptions` usan `whisper-large-v3-turbo` y, si falla, `whisper-large-v3`. La web también pasa a usar el servidor y, si este falla, vuelve a Whisper en el navegador.
+- **Sin `GROQ_API_KEY`**, la API del servidor mantiene la cadena de respaldo por OpenRouter (modelos de chat con audio: `meta/muse-ember-1.1:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, y `fish-audio/transcribe-2-pro:free`; `STT_MODEL` cambia el principal). Esos modelos gratuitos tienen los límites de OpenRouter.
 
 Variables opcionales: `DEFAULT_CHAT_MODEL` (uno de la lista), `STT_MODEL`, `TTS_MODEL`.
 

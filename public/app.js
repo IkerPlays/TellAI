@@ -98,7 +98,7 @@ const MODEL_KEY = "tellai.model";
 async function loadModels() {
   try {
     const data = await api("models");
-    state.models = data.chat;
+    state.models = data.chat; state.sttEngine = data.stt_engine;
     modelSel.replaceChildren(...data.chat.map((m) => { const o = document.createElement("option"); o.value = m.id; o.textContent = m.name + (m.vision ? " · " + t("tagVision") : "") + (m.reasoning ? " · " + t("tagReasoning") : ""); return o; }));
     const saved = localStorage.getItem(MODEL_KEY);
     setModel(data.chat.some((m) => m.id === saved) ? saved : data.default);
@@ -201,6 +201,11 @@ log.addEventListener("click", async (e) => {
 });
 
 // ---------- Chats ----------
+function dateGroup(ts) {
+  const d = new Date(ts || 0), now = new Date();
+  const days = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  return days <= 0 ? "gToday" : days === 1 ? "gYesterday" : days < 8 ? "gWeek" : "gOlder";
+}
 function renderChats() {
   updateExport();
   chatsEl.replaceChildren();
@@ -210,7 +215,10 @@ function renderChats() {
   const q = $("#search").value.trim().toLowerCase();
   const shown = q ? state.chats.filter((c) => c.title.toLowerCase().includes(q)) : state.chats;
   if (!shown.length) { const p = document.createElement("p"); p.className = "empty"; p.textContent = t("noResults"); chatsEl.appendChild(p); return; }
+  let group = null;
   for (const c of shown) {
+    const g = dateGroup(c.updatedAt);
+    if (g !== group) { group = g; const h = document.createElement("div"); h.className = "group"; h.textContent = t(g); chatsEl.appendChild(h); }
     const row = document.createElement("div");
     row.className = `chat-item${c.id === state.chatId ? " active" : ""}`;
     const open = document.createElement("button"); open.className = "open"; open.textContent = c.title; open.dataset.id = c.id;
@@ -292,7 +300,7 @@ function newChat() {
   input.focus();
 }
 $("#new").addEventListener("click", newChat);
-$("#menu").addEventListener("click", () => app.classList.toggle("open"));
+$("#menu").addEventListener("click", () => app.classList.toggle(matchMedia("(max-width: 760px)").matches ? "open" : "collapsed"));
 $("#scrim").addEventListener("click", () => app.classList.remove("open"));
 
 // ---------- Enviar (streaming SSE) ----------
@@ -378,8 +386,8 @@ input.addEventListener("keydown", (e) => {
 });
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 180) + "px"; });
 
-// Decodifica la grabacion y la reescribe como WAV PCM 16 bit, mono, 16 kHz (3,8 MB como maximo en 2 min).
-async function toWav(blob) {
+// Decodifica la grabacion a PCM float, mono, 16 kHz (lo que necesita Whisper).
+async function toPcm(blob) {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return null;
   const ctx = new Ctx();
@@ -388,14 +396,65 @@ async function toWav(blob) {
     const RATE = 16000, frames = Math.max(1, Math.ceil(decoded.duration * RATE));
     const off = new OfflineAudioContext(1, frames, RATE);
     const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
-    const pcm = (await off.startRendering()).getChannelData(0);
-    const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
-    const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
-    w(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-    v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, pcm.length * 2, true);
-    for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
-    return new Blob([buf], { type: "audio/wav" });
+    return (await off.startRendering()).getChannelData(0);
   } finally { ctx.close().catch(() => {}); }
+}
+// PCM -> WAV 16 bit (3,8 MB como maximo en 2 min): formato que aceptan todos los servicios de voz.
+function pcmToWav(pcm) {
+  const RATE = 16000, buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+// Whisper dentro del navegador (worker): gratis, sin clave y el audio no sale del dispositivo.
+const WHISPER_LANG = { es: "spanish", en: "english", fr: "french", de: "german", pt: "portuguese", it: "italian" };
+let whisper = null, whisperId = 0, onWhisperProgress = null;
+function getWhisper() {
+  if (whisper) return whisper;
+  whisper = new Worker("/whisper-worker.js", { type: "module" });
+  whisper.addEventListener("message", ({ data }) => { if (data.type === "progress") onWhisperProgress?.(data); });
+  return whisper;
+}
+function preloadWhisper() { if (state.sttEngine !== "groq") { try { getWhisper().postMessage({ type: "load" }); } catch {} } }
+function browserTranscribe(pcm) {
+  return new Promise((resolve, reject) => {
+    let w;
+    try { w = getWhisper(); } catch (e) { return reject(e); }
+    const id = ++whisperId;
+    const done = ({ data }) => {
+      const mine = data.type === "result" && data.id === id, err = data.type === "error" && (data.id === id || data.id === undefined);
+      if (!mine && !err) return;
+      w.removeEventListener("message", done); w.removeEventListener("error", fail);
+      mine ? resolve(data.text) : reject(new Error(data.message));
+    };
+    const fail = (e) => { w.removeEventListener("message", done); w.removeEventListener("error", fail); whisper = null; reject(new Error(e.message || "worker")); };
+    w.addEventListener("message", done); w.addEventListener("error", fail);
+    // Whisper no detecta el idioma en el navegador (usaria ingles): se usa el idioma de la interfaz.
+    w.postMessage({ type: "transcribe", id, audio: pcm, language: WHISPER_LANG[getLang()] || "english" }, [pcm.buffer]);
+  });
+}
+async function serverTranscribe(audio) {
+  const res = await fetch(`/api/transcribe?lang=${getLang()}`, { method: "POST", headers: { "content-type": audio.type }, body: audio, signal: AbortSignal.timeout(60_000) })
+    .catch(() => { throw new Error(t("err_network")); });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw apiError(data, res.status);
+  return data.text || "";
+}
+/** Voz a texto: servidor (Whisper en Groq) si esta configurado; si no, Whisper en el navegador. Cada uno respalda al otro. */
+async function transcribeAudio(blob, onProgress) {
+  const pcm = await toPcm(blob).catch(() => null);
+  const wav = pcm ? pcmToWav(pcm) : blob;
+  const viaServer = () => serverTranscribe(wav);
+  const viaBrowser = () => { onWhisperProgress = onProgress; return browserTranscribe(Float32Array.from(pcm)).finally(() => { onWhisperProgress = null; }); };
+  const order = !pcm ? [viaServer] : state.sttEngine === "groq" ? [viaServer, viaBrowser] : [viaBrowser, viaServer];
+  let firstErr;
+  for (const run of order) {
+    try { return await run(); } catch (e) { firstErr ??= e; console.warn("stt:", e.message); }
+  }
+  throw firstErr;
 }
 
 // ---------- Voz: graba -> /api/transcribe -> texto en la caja ----------
@@ -423,20 +482,16 @@ micBtn.addEventListener("click", async () => {
     input.placeholder = t("transcribing");
     try {
       if (!blob.size) throw new Error(t("err_generic"));
-      // Se convierte a WAV mono 16 kHz: es el formato que aceptan todos los modelos de voz (webm/opus no).
-      const audio = (await toWav(blob).catch(() => null)) || blob;
-      const res = await fetch(`/api/transcribe?lang=${getLang()}`, { method: "POST", headers: { "content-type": audio.type }, body: audio, signal: AbortSignal.timeout(60_000) })
-        .catch(() => { throw new Error(t("err_network")); });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw apiError(data, res.status);
-      if (!data.text) throw Object.assign(new Error(t("err_no_speech")), { status: 422 });
-      input.value = `${input.value} ${data.text}`.trim();
+      const text = await transcribeAudio(blob, (p) => { input.placeholder = `${t("sttLoading")} ${Math.min(99, Math.round((p.loaded / p.total) * 100))}%`; });
+      if (!text) throw Object.assign(new Error(t("err_no_speech")), { status: 422 });
+      input.value = `${input.value} ${text}`.trim();
       input.dispatchEvent(new Event("input"));
       input.focus();
     } catch (e) { const el = addMsg("assistant", "", "error-msg"); showError(el, e); }
     finally { input.placeholder = t("placeholder"); micBtn.disabled = false; }
   };
   recorder.start();
+  preloadWhisper(); // mientras hablas se va descargando el modelo la primera vez
   micBtn.classList.add("rec"); micBtn.title = t("micStop");
   let secs = 0;
   input.placeholder = `${t("recording")} ${fmtTime(0)}`;
