@@ -35,6 +35,7 @@
 
   <div id="app" hidden>
     <aside id="sidebar">
+      <div class="brand"><span class="brand-logo"><svg class="ic"><use href="#i-spark"/></svg></span><span class="brand-name">TellAI</span><kbd class="kbd" title="Ctrl/Cmd + K">K</kbd></div>
       <button id="new" class="btn primary"><svg class="ic"><use href="#i-plus"/></svg><span data-i18n="newChat"></span></button>
       <input id="search" type="search" maxlength="60" data-i18n-ph="searchChats" aria-label="Search" autocomplete="off">
       <nav id="chats" aria-label="Chats"></nav>
@@ -60,7 +61,7 @@
       <main id="log" aria-live="polite"></main>
       <button id="down" class="icon round" type="button" hidden data-i18n-title="scrollDown"><svg class="ic"><use href="#i-down"/></svg></button>
       <form id="form" autocomplete="off">
-        <button type="button" id="mic" class="icon round" data-i18n-title="mic"><svg class="ic"><use href="#i-mic"/></svg></button>
+        <button type="button" id="mic" class="icon round" data-i18n-title="mic"><svg class="ic"><use href="#i-mic"/></svg><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span></button>
         <textarea id="input" rows="1" data-i18n-ph="placeholder" maxlength="20000"></textarea>
         <button type="submit" id="send" class="icon round accent" data-i18n-title="send"><svg class="ic"><use href="#i-send"/></svg></button>
       </form>

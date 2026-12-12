@@ -3,7 +3,7 @@
 //   voz a texto (Whisper-style) -> /audio/transcriptions
 //   texto a voz -> /audio/speech
 import { httpErr } from "./http.mjs";
-import { defaultChatModel, isChatModel, sttModel, sttFallbacks, sttAudioChat, ttsModel } from "./models.mjs";
+import { defaultChatModel, isChatModel, sttModel, sttFallbacks, sttAudioChat, ttsModel, sttEngine, GROQ_STT_MODELS } from "./models.mjs";
 
 const OPENROUTER = "https://openrouter.ai/api/v1";
 
@@ -82,10 +82,10 @@ function upstreamCode(status, body) {
   return "upstream";
 }
 
-async function failure(label, model, res) {
+async function failure(label, model, res, provider = "openrouter") {
   const body = String(await res.text()).replace(/\s+/g, " ").slice(0, 300);
   console.error(`[ai] ${label} ${model} -> ${res.status}: ${body}`);
-  return httpErr(502, upstreamCode(res.status, body), `${label} failed (${res.status || "network"})`, `${model}: ${res.status || "network"} ${body}`.slice(0, 260));
+  return Object.assign(httpErr(502, upstreamCode(res.status, body), `${label} failed (${res.status || "network"})`, `${model}: ${res.status || "network"} ${body}`.slice(0, 260)), { provider });
 }
 
 /** Chat con el modelo elegido (con stream devuelve la Response de OpenRouter). */
@@ -134,6 +134,23 @@ async function sttDedicated(model, b64, format, language) {
   return String(data.text ?? data.transcript ?? "").trim();
 }
 
+/** Whisper (codigo abierto) en Groq: API compatible con OpenAI, con plan gratuito sin tarjeta. Requiere GROQ_API_KEY. */
+async function sttGroq(model, bytes, format, language) {
+  const form = new FormData();
+  form.set("file", new Blob([bytes], { type: "application/octet-stream" }), `audio.${format}`);
+  form.set("model", model);
+  form.set("response_format", "json");
+  form.set("temperature", "0");
+  if (language) form.set("language", language);
+  const res = await fetchRetry("https://api.groq.com/openai/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+    body: form,
+  }, { retries: 0, timeout: 20000 });
+  if (!res.ok) throw await failure("Speech-to-text (Groq)", model, res, "groq");
+  return String((await res.json().catch(() => ({}))).text ?? "").trim();
+}
+
 /** Alternativa: un modelo de chat gratuito que acepta audio, al que se le pide solo la transcripción. */
 async function sttViaChat(model, b64, format, language) {
   const res = await fetchRetry(`${OPENROUTER}/chat/completions`, {
@@ -167,7 +184,8 @@ export async function transcribe(bytes, mime = "audio/webm", { language } = {}) 
   const format = audioFormat(mime);
   const lang = typeof language === "string" && /^[a-z]{2}$/i.test(language) ? language.toLowerCase() : undefined;
   const run = (m) => (sttAudioChat().includes(m) ? () => sttViaChat(m, b64, format, lang) : () => sttDedicated(m, b64, format, lang));
-  const attempts = [sttModel(), ...sttFallbacks()].map((m) => [m, run(m)]);
+  const groq = sttEngine() === "groq" ? GROQ_STT_MODELS.map((m) => [`groq/${m}`, () => sttGroq(m, bytes, format, lang)]) : [];
+  const attempts = [...groq, ...[sttModel(), ...sttFallbacks()].map((m) => [m, run(m)])];
   let first, empty = false;
   const t0 = Date.now();
   for (const [model, run] of attempts) {
@@ -178,7 +196,8 @@ export async function transcribe(bytes, mime = "audio/webm", { language } = {}) 
       empty = true; // sin texto: puede ser silencio o un formato que ese modelo no entiende; se prueba el siguiente
     } catch (e) {
       first ??= e;
-      if (["upstream_auth", "upstream_credits"].includes(e.code) || e.status === 413) throw e;
+      // Un fallo de clave/saldo de OpenRouter no se arregla probando otro modelo suyo; los de Groq si dejan seguir con la cadena.
+      if ((e.provider !== "groq" && ["upstream_auth", "upstream_credits"].includes(e.code)) || e.status === 413) throw e;
     }
   }
   if (empty) return { text: "", model: attempts[0][0] };
