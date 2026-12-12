@@ -37,32 +37,49 @@ export function cleanMessages(messages) {
   return out;
 }
 
-export async function chatUpstream(messages, { stream = false, signal } = {}) {
-  const res = await fetch(`${HF}/v1/chat/completions`, {
+const clamp = (v, min, max, def) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.min(max, Math.max(min, Number(v))) : def);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** fetch con un reintento ante 429 / 5xx / error de red (los fallos transitorios son comunes en proveedores). */
+async function fetchRetry(url, init) {
+  let res;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetch(url, init);
+      if (res.ok || (res.status < 500 && res.status !== 429)) return res;
+    } catch (e) {
+      if (attempt === 1) throw httpErr(502, "upstream", `Upstream unreachable: ${e.message}`);
+    }
+    if (attempt === 0) await sleep(600);
+  }
+  return res;
+}
+
+export async function chatUpstream(messages, { stream = false, maxTokens, temperature } = {}) {
+  const res = await fetchRetry(`${HF}/v1/chat/completions`, {
     method: "POST",
-    signal,
     headers: { authorization: `Bearer ${token()}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: CODER_MODEL(),
       messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
       stream,
-      max_tokens: 2048,
-      temperature: 0.4,
+      max_tokens: clamp(maxTokens, 1, 4096, 2048),
+      temperature: clamp(temperature, 0, 2, 0.4),
     }),
   });
   if (!res.ok) throw httpErr(502, "upstream", `Code model failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
   return res;
 }
 
-export async function chatText(messages) {
-  const data = await (await chatUpstream(messages)).json();
+export async function chatText(messages, opts) {
+  const data = await (await chatUpstream(messages, opts)).json();
   return data.choices?.[0]?.message?.content ?? "";
 }
 
 export async function transcribe(bytes, mime = "audio/webm") {
   if (!bytes?.byteLength) throw httpErr(400, "bad_request", "Empty audio");
   if (bytes.byteLength > MAX_AUDIO) throw httpErr(413, "too_large", "Audio too large (max 10 MB)");
-  const res = await fetch(`${HF}/hf-inference/models/${STT_MODEL()}`, {
+  const res = await fetchRetry(`${HF}/hf-inference/models/${STT_MODEL()}`, {
     method: "POST",
     headers: { authorization: `Bearer ${token()}`, "content-type": mime.split(";")[0] || "audio/webm" },
     body: bytes,

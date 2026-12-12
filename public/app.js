@@ -8,20 +8,28 @@ const authDlg = $("#auth"), keysDlg = $("#keys");
 const state = { user: null, chats: [], chatId: null, busy: false, abort: null };
 
 // ---------- API ----------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Las lecturas (GET) se reintentan ante fallos de red o 502/503/504; todas tienen timeout.
 async function api(path, { method = "GET", body } = {}) {
-  let res;
-  try {
-    res = await fetch(`/api/${path}`, {
-      method,
-      headers: body ? { "content-type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new Error(t("err_network"));
+  const attempts = method === "GET" ? 3 : 1;
+  for (let i = 1; ; i++) {
+    let res;
+    try {
+      res = await fetch(`/api/${path}`, {
+        method,
+        headers: body ? { "content-type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(25_000),
+      });
+    } catch {
+      if (i < attempts) { await sleep(400 * i); continue; }
+      throw new Error(t("err_network"));
+    }
+    if (i < attempts && [502, 503, 504].includes(res.status)) { await sleep(400 * i); continue; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw apiError(data, res.status);
+    return data;
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw apiError(data, res.status);
-  return data;
 }
 function apiError(data, status) {
   const e = new Error((data.code && t(`err_${data.code}`, "")) || t("err_generic"));
@@ -61,6 +69,7 @@ function codeBlock(raw) {
   return wrap;
 }
 function renderMessage(el, text) {
+  el._raw = text; // texto original, para copiar
   const frag = document.createDocumentFragment();
   text.split(/(```[\s\S]*?(?:```|$))/g).forEach((part) => {
     if (!part) return;
@@ -77,21 +86,56 @@ function addMsg(role, text = "", cls = "") {
   log.querySelector(".hint")?.remove();
   const el = document.createElement("div");
   el.className = `msg ${role} ${cls}`.trim();
-  renderMessage(el, text);
+  if (text) renderMessage(el, text);
   log.appendChild(el);
   log.scrollTop = log.scrollHeight;
   return el;
 }
+function typingDots(el) {
+  const s = document.createElement("span"); s.className = "typing";
+  s.innerHTML = "<i></i><i></i><i></i>";
+  el.replaceChildren(s);
+}
+// Acciones (copiar / regenerar) solo en la ultima respuesta del asistente.
+function decorate(el) {
+  log.querySelectorAll(".actions").forEach((a) => a.remove());
+  if (!el || !el.classList.contains("assistant") || el.classList.contains("error-msg") || !el.textContent.trim()) return;
+  const bar = document.createElement("div"); bar.className = "actions";
+  for (const [act, icon, key] of [["copy-msg", "copy", "copy"], ["regen", "refresh", "regenerate"]]) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "icon"; b.dataset.act = act; b.title = t(key);
+    b.setAttribute("aria-label", b.title);
+    b.innerHTML = `<svg class="ic"><use href="#i-${icon}"/></svg>`;
+    bar.appendChild(b);
+  }
+  el.appendChild(bar);
+}
+const downBtn = $("#down");
+log.addEventListener("scroll", () => { downBtn.hidden = nearBottom(); }, { passive: true });
+downBtn.addEventListener("click", () => log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }));
 function showHint() {
   const p = document.createElement("p"); p.className = "hint"; p.textContent = t("hint");
   log.replaceChildren(p);
 }
 log.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-copy]");
-  if (!btn) return;
-  await navigator.clipboard.writeText(btn.closest(".code").querySelector("code").textContent).catch(() => {});
-  btn.textContent = t("copied");
-  setTimeout(() => (btn.textContent = t("copy")), 1500);
+  if (btn) {
+    await navigator.clipboard.writeText(btn.closest(".code").querySelector("code").textContent).catch(() => {});
+    btn.textContent = t("copied");
+    setTimeout(() => (btn.textContent = t("copy")), 1500);
+    return;
+  }
+  const act = e.target.closest("[data-act]");
+  if (!act) return;
+  const msg = act.closest(".msg");
+  if (act.dataset.act === "copy-msg") {
+    await navigator.clipboard.writeText((msg._raw || msg.textContent).trim()).catch(() => {});
+    act.title = t("copied");
+    setTimeout(() => (act.title = t("copy")), 1500);
+  } else if (act.dataset.act === "regen" && !state.busy && state.chatId) {
+    msg.remove();
+    send("", { regenerate: true });
+  }
 });
 
 // ---------- Chats ----------
@@ -104,17 +148,21 @@ function renderChats() {
     const row = document.createElement("div");
     row.className = `chat-item${c.id === state.chatId ? " active" : ""}`;
     const open = document.createElement("button"); open.className = "open"; open.textContent = c.title; open.dataset.id = c.id;
+    const ren = document.createElement("button"); ren.className = "icon"; ren.dataset.ren = c.id; ren.title = t("rename");
+    ren.setAttribute("aria-label", t("rename"));
+    ren.innerHTML = '<svg class="ic"><use href="#i-edit"/></svg>';
     const del = document.createElement("button"); del.className = "icon"; del.dataset.del = c.id; del.title = t("deleteChat");
     del.setAttribute("aria-label", t("deleteChat"));
     del.innerHTML = '<svg class="ic"><use href="#i-trash"/></svg>';
-    row.append(open, del);
+    row.append(open, ren, del);
     chatsEl.appendChild(row);
   }
 }
 chatsEl.addEventListener("click", async (e) => {
-  const open = e.target.closest("[data-id]"), del = e.target.closest("[data-del]");
+  const open = e.target.closest("[data-id]"), del = e.target.closest("[data-del]"), ren = e.target.closest("[data-ren]");
   try {
-    if (open) await openChat(open.dataset.id);
+    if (ren) startRename(ren.dataset.ren, ren.closest(".chat-item"));
+    else if (open) await openChat(open.dataset.id);
     else if (del && confirm(t("confirmDeleteChat"))) {
       await api(`chats/${del.dataset.del}`, { method: "DELETE" });
       state.chats = state.chats.filter((c) => c.id !== del.dataset.del);
@@ -123,6 +171,32 @@ chatsEl.addEventListener("click", async (e) => {
     }
   } catch (err) { addMsg("assistant", handleError(err), "error-msg"); }
 });
+function startRename(id, row) {
+  const chat = state.chats.find((c) => c.id === id);
+  if (!chat) return;
+  const inp = document.createElement("input");
+  inp.className = "rename"; inp.value = chat.title; inp.maxLength = 80;
+  row.replaceChildren(inp);
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return; done = true;
+    const title = inp.value.trim();
+    if (save && title && title !== chat.title) {
+      const old = chat.title; chat.title = title;
+      if (state.chatId === id) setTitle(title);
+      try { await api(`chats/${id}`, { method: "PATCH", body: { title } }); }
+      catch (err) { chat.title = old; if (state.chatId === id) setTitle(old); addMsg("assistant", handleError(err), "error-msg"); }
+    }
+    renderChats();
+  };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
+  inp.addEventListener("blur", () => finish(true));
+}
+function setTitle(text) {
+  titleEl.textContent = text;
+  document.title = text === "TellAI" ? "TellAI" : `${text} - TellAI`;
+}
 async function loadChats() {
   state.chats = (await api("chats")).chats;
   renderChats();
@@ -131,16 +205,18 @@ async function openChat(id) {
   if (state.busy) return;
   const data = await api(`chats/${id}`);
   state.chatId = id;
-  titleEl.textContent = data.title;
+  setTitle(data.title);
   log.replaceChildren();
   data.messages.forEach((m) => addMsg(m.role, m.content));
+  decorate(log.lastElementChild);
+  log.scrollTop = log.scrollHeight;
   renderChats();
   app.classList.remove("open");
 }
 function newChat() {
   if (state.busy) return;
   state.chatId = null;
-  titleEl.textContent = "TellAI";
+  setTitle("TellAI");
   showHint();
   renderChats();
   app.classList.remove("open");
@@ -158,12 +234,14 @@ function setBusy(v) {
   sendBtn.setAttribute("aria-label", sendBtn.title);
   sendBtn.type = v ? "button" : "submit";
 }
-async function send(text) {
+async function send(text, { regenerate = false } = {}) {
   text = text.trim();
-  if (!text || state.busy) return;
+  if ((!text && !regenerate) || state.busy) return;
   setBusy(true);
-  addMsg("user", text);
-  const botEl = addMsg("assistant", "...");
+  log.querySelectorAll(".actions").forEach((a) => a.remove());
+  if (!regenerate) addMsg("user", text);
+  const botEl = addMsg("assistant");
+  typingDots(botEl);
   state.abort = new AbortController();
   let reply = "", raf = 0;
   const paint = () => { raf = 0; const stick = nearBottom(); renderMessage(botEl, reply); if (stick) log.scrollTop = log.scrollHeight; };
@@ -171,7 +249,7 @@ async function send(text) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chatId: state.chatId, message: text }),
+      body: JSON.stringify({ chatId: state.chatId, message: text, regenerate }),
       signal: state.abort.signal,
     }).catch((e) => { if (e.name === "AbortError") throw e; throw new Error(t("err_network")); });
     if (!res.ok) throw apiError(await res.json().catch(() => ({})), res.status);
@@ -180,7 +258,7 @@ async function send(text) {
     if (id && id !== state.chatId) {
       state.chatId = id;
       state.chats.unshift({ id, title: text.replace(/\s+/g, " ").slice(0, 60), updatedAt: Date.now() });
-      titleEl.textContent = state.chats[0].title;
+      setTitle(state.chats[0].title);
     }
     renderChats();
 
@@ -201,11 +279,12 @@ async function send(text) {
     }
     cancelAnimationFrame(raf);
     paint();
+    decorate(botEl);
     const cur = state.chats.find((c) => c.id === state.chatId);
     if (cur) { cur.updatedAt = Date.now(); state.chats.sort((a, b) => b.updatedAt - a.updatedAt); renderChats(); }
   } catch (e) {
     cancelAnimationFrame(raf);
-    if (e.name === "AbortError") { reply ? paint() : botEl.remove(); }
+    if (e.name === "AbortError") { if (reply) { paint(); decorate(botEl); } else botEl.remove(); }
     else { renderMessage(botEl, handleError(e)); botEl.classList.add("error-msg"); }
   } finally {
     state.abort = null;
@@ -220,28 +299,39 @@ form.addEventListener("submit", (e) => {
   send(text);
 });
 sendBtn.addEventListener("click", () => { if (state.busy) state.abort?.abort(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.busy && !document.querySelector("dialog[open]")) state.abort?.abort();
+});
 input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
 });
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 180) + "px"; });
 
 // ---------- Voz: graba -> /api/transcribe -> texto en la caja ----------
-let recorder = null;
+const MAX_REC_S = 120;
+let recorder = null, recTimer = 0;
+const fmtTime = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+function pickMime() {
+  return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find((m) => window.MediaRecorder?.isTypeSupported?.(m));
+}
 micBtn.addEventListener("click", async () => {
   if (recorder) return recorder.stop();
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch { return addMsg("assistant", t("micError"), "error-msg"); }
   const chunks = [];
-  recorder = new MediaRecorder(stream);
+  const mime = pickMime();
+  recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   recorder.onstop = async () => {
+    clearInterval(recTimer);
     stream.getTracks().forEach((tr) => tr.stop());
     const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
     recorder = null;
     micBtn.classList.remove("rec"); micBtn.title = t("mic"); micBtn.disabled = true;
     input.placeholder = t("transcribing");
     try {
+      if (!blob.size) throw new Error(t("err_generic"));
       const res = await fetch("/api/transcribe", { method: "POST", headers: { "content-type": blob.type }, body: blob });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw apiError(data, res.status);
@@ -253,6 +343,13 @@ micBtn.addEventListener("click", async () => {
   };
   recorder.start();
   micBtn.classList.add("rec"); micBtn.title = t("micStop");
+  let secs = 0;
+  input.placeholder = `${t("recording")} ${fmtTime(0)}`;
+  recTimer = setInterval(() => {
+    secs++;
+    input.placeholder = `${t("recording")} ${fmtTime(secs)}`;
+    if (secs >= MAX_REC_S) recorder?.stop();
+  }, 1000);
 });
 
 // ---------- Cuenta ----------

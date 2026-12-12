@@ -15,8 +15,10 @@ export default handle(async (req) => {
   rateLimit(`chat:${uid}`, 20);
 
   const body = await readJson(req);
+  const regenerate = body.regenerate === true;
   const text = typeof body.message === "string" ? body.message.trim() : "";
-  if (!text) throw httpErr(400, "bad_request", "Empty message");
+  if (!text && !regenerate) throw httpErr(400, "bad_request", "Empty message");
+  if (regenerate && !body.chatId) throw httpErr(400, "bad_request", "regenerate needs chatId");
   if (text.length > MAX_MESSAGE) throw httpErr(413, "too_large", "Message too long");
 
   let id = body.chatId;
@@ -34,7 +36,14 @@ export default handle(async (req) => {
     title = text.replace(/\s+/g, " ").slice(0, 60);
   }
 
-  const stored = [...history, { role: "user", content: text }];
+  let stored;
+  if (regenerate) {
+    stored = [...history];
+    if (stored.at(-1)?.role === "assistant") stored.pop();
+    if (stored.at(-1)?.role !== "user") throw httpErr(400, "bad_request", "Nothing to regenerate");
+  } else {
+    stored = [...history, { role: "user", content: text }];
+  }
   const upstream = await chatUpstream(cleanMessages(stored), { stream: true });
 
   const save = (msgs) =>
