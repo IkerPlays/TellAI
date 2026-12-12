@@ -1,6 +1,7 @@
 // /api/auth/register | login | logout | me
 import { db } from "../lib/db.mjs";
 import { json, handle, readJson, httpErr } from "../lib/http.mjs";
+import { googleEnabled, googleStart, googleCallback } from "../lib/google.mjs";
 import {
   requireSameOrigin, requireUser, rateLimitIp, randomId, emailKey,
   hashPassword, verifyPassword, createSession, sessionCookie, forgetSession,
@@ -16,8 +17,14 @@ async function signedIn(user, status = 200) {
 }
 
 export default handle(async (req) => {
-  requireSameOrigin(req);
   const action = new URL(req.url).pathname.split("/").pop();
+
+  // Flujo Google (navegaciones de redirección: no aplican las comprobaciones de origen de la API)
+  if (action === "providers") return json({ google: googleEnabled() });
+  if (action === "google") return googleStart(req);
+  if (action === "callback") return googleCallback(req);
+
+  requireSameOrigin(req);
 
   if (action === "me" && req.method === "GET") {
     const { uid } = await requireUser(req);
@@ -30,9 +37,9 @@ export default handle(async (req) => {
 
   if (action === "logout") {
     try {
-      const { hash } = await requireUser(req);
+      const { uid, hash } = await requireUser(req);
       forgetSession(hash);
-      await db.del(`sessions/${hash}`);
+      await db.update({ [`sessions/${hash}`]: null, [`userSessions/${uid}/${hash}`]: null });
     } catch {}
     return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
   }
