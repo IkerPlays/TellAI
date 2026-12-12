@@ -4,17 +4,20 @@ Chat de programación con voz, en web y por API. Desplegado en Netlify (`tellai-
 
 | Función | Modelo | Vía |
 |---|---|---|
-| Código / chat | `qwen/qwen3-coder-30b-a3b-instruct` (Qwen3-Coder 30B) | OpenRouter |
-| Voz a texto | `openai/whisper-large-v3-turbo` (Whisper) | OpenRouter |
+| Chat / código (a elegir) | `meta/muse-ember-1.1:free`, `~recursive/flint-latest:free`, `nvidia/nemotron-3-ultra-550b-a55b:free` | OpenRouter |
+| Voz a texto | `fish-audio/transcribe-2-pro:free` | OpenRouter |
+| Texto a voz | `fish-audio/s3-pro:free` | OpenRouter |
 | Cuentas, claves API, chats | Firebase Realtime Database | REST con cuenta de servicio |
 
-Los modelos no corren en Netlify (un 30B no cabe en una función): se llaman por API.
+Los modelos no corren en Netlify: se llaman por API. La lista de modelos permitidos está en `netlify/lib/models.mjs` (una línea por modelo); cualquier otro se rechaza con `invalid_model`, así nadie puede gastar tu clave en modelos de pago.
 
 ## Funciones
 
 - Cuentas con correo y contraseña (scrypt) o con Google; sesión en cookie HttpOnly de 30 días.
 - Chat con streaming, historial guardado por usuario, renombrar, borrar y regenerar respuestas, copiar mensajes.
-- Botón de micrófono: graba (máx. 2 min, con temporizador), transcribe con Whisper y escribe el texto en la caja.
+- Selector de modelo en la cabecera del chat (se recuerda y se guarda por chat).
+- Botón de altavoz en cada respuesta: la lee en voz alta (texto a voz).
+- Botón de micrófono: graba (máx. 2 min, con temporizador), transcribe y escribe el texto en la caja.
 - Crear y revocar API keys desde la web (hasta 10 por usuario), con contador de uso.
 - Interfaz en 6 idiomas: es, en, fr, de, pt, it (detecta el del navegador).
 - Tema claro y oscuro automático, responsive.
@@ -33,12 +36,12 @@ Site settings, Environment variables:
 
 | Variable | Valor |
 |---|---|
-| `OPENROUTER_API_KEY` | Clave de https://openrouter.ai/settings/keys (sirve para el chat y para Whisper; hace falta saldo en la cuenta) |
+| `OPENROUTER_API_KEY` | Clave de https://openrouter.ai/settings/keys (sirve para chat, voz a texto y texto a voz) |
 | `FIREBASE_DB_URL` | URL de la base, p. ej. `https://TU-PROYECTO-default-rtdb.firebaseio.com` |
 | `FIREBASE_CLIENT_EMAIL` | `client_email` de la cuenta de servicio |
 | `FIREBASE_PRIVATE_KEY` | `private_key` completa (con los `\n`) |
 | `FIREBASE_PROJECT_ID` | Opcional: por defecto se toma del correo de la cuenta de servicio |
-| `CODER_MODEL`, `STT_MODEL`, `CODER_BASE_URL`, `CODER_API_KEY`, `STT_BASE_URL`, `STT_API_KEY` | Opcionales: cambiar de modelo o de proveedor (ver *Modelos y proveedores*) |
+| `DEFAULT_CHAT_MODEL`, `STT_MODEL`, `TTS_MODEL` | Opcionales (ver *Modelos*) |
 
 (Alternativa: una sola variable `FIREBASE_SERVICE_ACCOUNT` con el JSON entero. Netlify limita el total de variables a 4 KB, por eso se recomiendan las dos separadas.)
 
@@ -54,25 +57,23 @@ Si alguien entra con Google con un correo que ya tenía una cuenta de contraseñ
 
 Conecta el repo a Netlify; `netlify.toml` ya define `public/` y `netlify/functions/`.
 
-## Modelos y proveedores
+## Modelos
 
 Todo pasa por **OpenRouter** con una sola clave (`OPENROUTER_API_KEY`):
 
-- **Chat:** `POST /api/v1/chat/completions` con `qwen/qwen3-coder-30b-a3b-instruct` (contexto de 262k, unos 0,15 USD por millón de tokens de entrada y 0,6 de salida).
-- **Voz a texto:** `POST /api/v1/audio/transcriptions` con `openai/whisper-large-v3-turbo`. El audio viaja en base64 y el formato se deduce del navegador (`webm`, o `m4a` en Safari).
+| Uso | Endpoint | Modelo |
+|---|---|---|
+| Chat | `POST /api/v1/chat/completions` | el elegido de los 3 de la tabla de arriba (por defecto el primero) |
+| Voz a texto | `POST /api/v1/audio/transcriptions` | `fish-audio/transcribe-2-pro:free` |
+| Texto a voz | `POST /api/v1/audio/speech` (MP3) | `fish-audio/s3-pro:free` |
 
-OpenRouter es de pago: la cuenta necesita saldo. Si falta, o si la clave no es válida, el chat lo dice (error "sin créditos" o "clave rechazada") y muestra debajo el texto de OpenRouter. Los fallos también quedan en los logs de las funciones de Netlify con el prefijo `[ai]`.
+Variables opcionales: `DEFAULT_CHAT_MODEL` (uno de la lista), `STT_MODEL`, `TTS_MODEL`.
 
-**Cambiar de modelo o de proveedor** (variables de entorno en Netlify, sin tocar código):
+**Límites de los modelos `:free` (de OpenRouter, no de TellAI):** unas 50 peticiones al día en total entre todos los modelos gratuitos, o 1000 al día si la cuenta ha comprado al menos 10 créditos. Al superarlo el chat muestra "límite de peticiones alcanzado". Además, según los ajustes de privacidad de tu cuenta de OpenRouter (https://openrouter.ai/settings/privacy), los modelos gratuitos pueden no estar disponibles ("data policy"); la web lo explica si ocurre. Los fallos también quedan en los logs de las funciones de Netlify con el prefijo `[ai]`.
 
-| Variable | Qué hace |
-|---|---|
-| `CODER_MODEL` | Modelo de código. Admite varios separados por coma: se prueban en orden si el anterior falla (p. ej. `qwen/qwen3-coder-30b-a3b-instruct,qwen/qwen3-coder`). |
-| `STT_MODEL` | Modelo de voz a texto. Los de Whisper en OpenRouter: `openai/whisper-large-v3-turbo`, `openai/whisper-large-v3`, `openai/whisper-1`. |
-| `CODER_BASE_URL`, `CODER_API_KEY` | Usar otra API de chat compatible con OpenAI (Together, tu servidor...) en lugar de OpenRouter. |
-| `STT_BASE_URL`, `STT_API_KEY` | Usar otra API de transcripción compatible con OpenAI (`/audio/transcriptions`, multipart): Groq, OpenAI, tu servidor. |
+Los modelos de razonamiento (p. ej. Nemotron) gastan parte de `max_tokens` pensando; por eso el valor por defecto es 4096.
 
-**Alojarlo tú:** no es posible dentro de Netlify ni del repositorio (el modelo pesa ~19 GB y las funciones tienen ~1 GB de RAM, sin GPU). La carpeta [`self-host/`](self-host/README.md) levanta Qwen3-Coder y Whisper con Docker en tu máquina o VPS, detrás de una pasarela con clave, y se conecta con las variables anteriores.
+Nota de verificación: los tres modelos de chat y los dos de audio existen en el catálogo público de OpenRouter con precio 0. Las llamadas reales con una clave no se han podido probar desde el entorno de desarrollo. Si la de voz a texto o texto a voz falla, el error de OpenRouter se muestra tal cual.
 
 ## Usar la API desde código
 
@@ -96,7 +97,8 @@ También acepta `messages` (`[{role, content}]`) y `audio_base64` + `audio_mime`
 | Campo | Descripción |
 |---|---|
 | `stream` | `true` devuelve SSE en formato OpenAI (`data: {"choices":[{"delta":{"content":"..."}}]}` y `data: [DONE]`). Si había audio, el primer evento es `event: transcript`. Evita el límite de tiempo de las funciones en respuestas largas. |
-| `max_tokens` | 1 a 4096 (por defecto 2048) |
+| `model` | Uno de `GET /api/models` (por defecto el primero). Otro valor devuelve `400 invalid_model`. En multipart también va como campo `model`. |
+| `max_tokens` | 1 a 16384 (por defecto 4096) |
 | `temperature` | 0 a 2 (por defecto 0.4) |
 
 ```bash
@@ -105,7 +107,23 @@ curl -N https://tellai-web.netlify.app/api/call \
   -d '{"prompt":"Explica los closures en JS","stream":true}'
 ```
 
-Respuesta: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
+Otros endpoints (aceptan la API key o la sesión de la web):
+
+```bash
+# Lista de modelos (sin autenticación)
+curl https://tellai-web.netlify.app/api/models
+
+# Voz a texto: audio crudo -> { "text": "..." }
+curl https://tellai-web.netlify.app/api/transcribe \
+  -H "Authorization: Bearer $TELLAI_KEY" -H "Content-Type: audio/wav" --data-binary @pregunta.wav
+
+# Texto a voz: -> audio MP3 (opcionales: voice, speed 0.5 a 2; máx. 5000 caracteres)
+curl https://tellai-web.netlify.app/api/speech \
+  -H "Authorization: Bearer $TELLAI_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"Hola, soy TellAI"}' -o respuesta.mp3
+```
+
+Respuesta de `/api/call`: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
 
 Límites: audio hasta 4 MB (Netlify limita el cuerpo de una función a 6 MB y el base64 añade un 33 %), 30 mensajes de contexto, 30 llamadas por minuto y clave.
 

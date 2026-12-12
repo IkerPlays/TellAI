@@ -12,7 +12,7 @@
     X-Frame-Options = "DENY"
     Referrer-Policy = "same-origin"
     Permissions-Policy = "microphone=(self), camera=(), geolocation=()"
-    Content-Security-Policy = "default-src 'self'; style-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com; frame-src https://tellai-ee874.firebaseapp.com https://accounts.google.com https://content.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    Content-Security-Policy = "default-src 'self'; style-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com; frame-src https://tellai-ee874.firebaseapp.com https://accounts.google.com https://content.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 [[headers]]
   for = "/*.js"
