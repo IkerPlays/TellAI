@@ -1,4 +1,5 @@
 import { t, setLang, getLang, LANGS, applyI18n } from "./i18n.js";
+import { firebaseConfig } from "./firebase-config.js";
 
 const $ = (s) => document.querySelector(s);
 const app = $("#app"), log = $("#log"), form = $("#form"), input = $("#input");
@@ -366,7 +367,7 @@ function setMode(m) {
 }
 $("#tab-login").onclick = () => setMode("login");
 $("#tab-register").onclick = () => setMode("register");
-function showAuth() { app.hidden = true; setMode(mode); if (!authDlg.open) authDlg.showModal(); }
+function showAuth() { app.hidden = true; setMode(mode); if (!authDlg.open) authDlg.showModal(); loadFirebase().catch(() => {}); }
 authDlg.addEventListener("cancel", (e) => e.preventDefault()); // no se puede cerrar sin sesion
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -387,6 +388,58 @@ $("#logout").addEventListener("click", async () => {
   state.user = null; state.chats = []; state.chatId = null;
   log.replaceChildren();
   showAuth();
+});
+
+// ---------- Google (Firebase Authentication) ----------
+// El SDK se carga bajo demanda y se precarga al mostrar el login para no perder el gesto del usuario (popup).
+const FB_SDK = "https://www.gstatic.com/firebasejs/11.0.2";
+let fbPromise = null;
+function loadFirebase() {
+  fbPromise ??= Promise.all([import(`${FB_SDK}/firebase-app.js`), import(`${FB_SDK}/firebase-auth.js`)])
+    .then(([app, auth]) => ({ auth, fa: auth.getAuth(app.initializeApp(firebaseConfig)) }))
+    .catch((e) => { fbPromise = null; throw e; });
+  return fbPromise;
+}
+const FB_ERRORS = {
+  "auth/operation-not-allowed": "err_google_not_enabled",
+  "auth/unauthorized-domain": "err_google_domain",
+  "auth/network-request-failed": "err_network",
+};
+const FB_SILENT = ["auth/popup-closed-by-user", "auth/cancelled-popup-request", "auth/user-cancelled"];
+
+async function finishGoogle({ auth, fa }, result) {
+  const idToken = await result.user.getIdToken();
+  await auth.signOut(fa).catch(() => {}); // solo usamos Firebase para identificar; la sesion es la de TellAI
+  const { user } = await api("auth/google", { method: "POST", body: { idToken } });
+  authDlg.close();
+  await start(user);
+}
+function googleError(e) {
+  if (FB_SILENT.includes(e.code)) return "";
+  if (typeof e.code === "string" && e.code.startsWith("auth/")) return t(FB_ERRORS[e.code] || "err_google_failed");
+  return e.message || t("err_google_failed");
+}
+$("#google-btn").addEventListener("click", async () => {
+  const btn = $("#google-btn"), errEl = $("#auth-error");
+  btn.disabled = true; errEl.textContent = "";
+  try {
+    const fb = await loadFirebase();
+    const provider = new fb.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    let result;
+    try { result = await fb.auth.signInWithPopup(fb.fa, provider); }
+    catch (e) {
+      // Popup bloqueado (p. ej. algunos moviles): se usa redireccion y se completa al volver.
+      if (["auth/popup-blocked", "auth/operation-not-supported-in-this-environment"].includes(e.code)) {
+        sessionStorage.setItem("fbRedirect", "1");
+        await fb.auth.signInWithRedirect(fb.fa, provider);
+        return;
+      }
+      throw e;
+    }
+    await finishGoogle(fb, result);
+  } catch (e) { errEl.textContent = googleError(e); }
+  finally { btn.disabled = false; }
 });
 
 // ---------- API keys ----------
@@ -464,15 +517,15 @@ async function start(user) {
 (async () => {
   applyI18n();
   setBusy(false);
-  // Errores al volver del flujo de Google (?auth_error=codigo)
-  const params = new URLSearchParams(location.search);
-  const authError = params.get("auth_error");
-  if (authError) history.replaceState(null, "", location.pathname);
-  // Muestra el boton de Google solo si el servidor lo tiene configurado.
-  api("auth/providers").then((p) => { $("#google-box").hidden = !p.google; }).catch(() => {});
-  try { await start((await api("auth/me")).user); }
-  catch {
-    showAuth();
-    if (authError) $("#auth-error").textContent = t(`err_${authError}`, "") || t("err_generic");
+  // Vuelta de signInWithRedirect (fallback cuando el popup esta bloqueado)
+  if (sessionStorage.getItem("fbRedirect")) {
+    sessionStorage.removeItem("fbRedirect");
+    try {
+      const fb = await loadFirebase();
+      const result = await fb.auth.getRedirectResult(fb.fa);
+      if (result) return await finishGoogle(fb, result);
+    } catch (e) { showAuth(); $("#auth-error").textContent = googleError(e); return; }
   }
+  try { await start((await api("auth/me")).user); }
+  catch { showAuth(); }
 })();

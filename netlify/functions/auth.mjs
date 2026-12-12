@@ -1,7 +1,7 @@
 // /api/auth/register | login | logout | me
 import { db } from "../lib/db.mjs";
 import { json, handle, readJson, httpErr } from "../lib/http.mjs";
-import { googleEnabled, googleStart, googleCallback } from "../lib/google.mjs";
+import { userFromFirebaseToken } from "../lib/google.mjs";
 import {
   requireSameOrigin, requireUser, rateLimitIp, randomId, emailKey,
   hashPassword, verifyPassword, createSession, sessionCookie, forgetSession,
@@ -18,11 +18,6 @@ async function signedIn(user, status = 200) {
 
 export default handle(async (req) => {
   const action = new URL(req.url).pathname.split("/").pop();
-
-  // Flujo Google (navegaciones de redirección: no aplican las comprobaciones de origen de la API)
-  if (action === "providers") return json({ google: googleEnabled() });
-  if (action === "google") return googleStart(req);
-  if (action === "callback") return googleCallback(req);
 
   requireSameOrigin(req);
 
@@ -46,6 +41,9 @@ export default handle(async (req) => {
 
   rateLimitIp(req, "auth", 10);
   const body = await readJson(req);
+
+  if (action === "google") return signedIn(await userFromFirebaseToken(body.idToken));
+
   const email = String(body.email || "").trim().toLowerCase();
   const password = String(body.password || "");
   if (!EMAIL_RE.test(email)) throw httpErr(400, "invalid_email", "Invalid email");
