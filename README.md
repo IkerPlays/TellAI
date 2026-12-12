@@ -24,7 +24,7 @@ Los modelos no corren en Netlify (un 30B no cabe en una función): se llaman por
 ### 1. Firebase Realtime Database
 
 1. Crea un proyecto en Firebase y activa **Realtime Database**.
-2. En la pestaña **Reglas** pega el contenido de `database.rules.json` (deniega todo acceso de clientes; solo el servidor entra con la cuenta de servicio).
+2. Publica las reglas de `database.rules.json`, en la consola (pestaña **Reglas**, pegar y *Publicar*) o con la CLI: `npx firebase-tools login` y `npx firebase-tools deploy --only database` (`firebase.json` y `.firebaserc` ya apuntan al proyecto).
 3. Project settings, Service accounts, **Generate new private key**. Del JSON necesitas `client_email` y `private_key`.
 
 ### 2. Variables de entorno en Netlify
@@ -88,6 +88,14 @@ curl -N https://tellai-web.netlify.app/api/call \
 Respuesta: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
 
 Límites: audio hasta 10 MB, 30 mensajes de contexto, 30 llamadas por minuto y clave.
+
+## Reglas de la base de datos
+
+El servidor entra con la cuenta de servicio (admin), que **se salta las reglas**. Por eso la regla más segura es denegar todo a los clientes (`.read` y `.write` en `false` en la raíz), y es lo que hace el archivo: ni la web ni nadie con la config pública de Firebase puede leer cuentas, hashes, sesiones o chats.
+
+Además el archivo declara la estructura de cada nodo con `.validate` (tipos, longitudes, campos permitidos, roles `user`/`assistant`, nodos desconocidos rechazados). Hoy no tiene efecto porque nadie escribe desde un cliente, pero protege si en el futuro se abre algún nodo por error. Probado con el emulador de Firebase: el acceso anónimo se deniega y los datos reales de la app encajan en la estructura.
+
+Para comprobar que las reglas publicadas están activas: `curl "https://TU-PROYECTO-default-rtdb.firebaseio.com/.json?shallow=true"` debe responder `Permission denied`.
 
 ## Estructura de datos (Firebase)
 
