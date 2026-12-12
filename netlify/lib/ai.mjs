@@ -1,9 +1,21 @@
-// Modelos: Qwen3-Coder (código) y Whisper (voz a texto) vía Hugging Face Inference Providers.
+// Modelos: código (Qwen3-Coder por defecto) y voz a texto (Whisper por defecto).
+// Por defecto usan Hugging Face Inference Providers, pero ambos son intercambiables por cualquier API
+// compatible con OpenAI (Groq, OpenRouter, Together, un servidor propio con Ollama/vLLM...).
 import { httpErr } from "./http.mjs";
 
 const HF = "https://router.huggingface.co";
-export const CODER_MODEL = () => process.env.CODER_MODEL || "Qwen/Qwen3-Coder-30B-A3B-Instruct";
-export const STT_MODEL = () => process.env.STT_MODEL || "openai/whisper-large-v3-turbo";
+
+// --- configuración (se lee en cada llamada, para poder cambiarla sin tocar código) ---
+const trimSlash = (s) => String(s || "").replace(/\/+$/, "");
+const coderBase = () => trimSlash(process.env.CODER_BASE_URL) || `${HF}/v1`;
+const coderKey = () => process.env.CODER_API_KEY || (process.env.CODER_BASE_URL ? "" : process.env.HF_TOKEN) || "";
+/** Lista de modelos separados por coma: se prueban en orden si el anterior falla. */
+export const CODER_MODELS = () =>
+  (process.env.CODER_MODEL || "Qwen/Qwen3-Coder-30B-A3B-Instruct").split(",").map((s) => s.trim()).filter(Boolean);
+export const CODER_MODEL = () => CODER_MODELS()[0];
+const sttBase = () => trimSlash(process.env.STT_BASE_URL);
+const sttKey = () => process.env.STT_API_KEY || "";
+export const STT_MODEL = () => process.env.STT_MODEL || (sttBase() ? "whisper-large-v3-turbo" : "openai/whisper-large-v3-turbo");
 
 export const SYSTEM_PROMPT =
   "You are TellAI, an expert programming assistant. Always answer in the same language the user writes in. " +
@@ -13,11 +25,10 @@ const MAX_AUDIO = 10 * 1024 * 1024;
 const MAX_CONTEXT_MESSAGES = 30;
 const MAX_CHARS = 60_000;
 
-const token = () => {
-  const t = process.env.HF_TOKEN;
-  if (!t) throw httpErr(500, "server_config", "HF_TOKEN is not configured");
-  return t;
-};
+function authHeader(key, what) {
+  if (!key) throw httpErr(500, "server_config", `${what} API key is not configured`);
+  return { authorization: `Bearer ${key}` };
+}
 
 /** Valida mensajes y se queda con los últimos N dentro del límite de caracteres. */
 export function cleanMessages(messages) {
@@ -48,42 +59,83 @@ async function fetchRetry(url, init) {
       res = await fetch(url, init);
       if (res.ok || (res.status < 500 && res.status !== 429)) return res;
     } catch (e) {
-      if (attempt === 1) throw httpErr(502, "upstream", `Upstream unreachable: ${e.message}`);
+      if (attempt === 1) return { ok: false, status: 0, text: async () => `unreachable: ${e.message}` };
     }
     if (attempt === 0) await sleep(600);
   }
   return res;
 }
 
+/** Traduce el fallo de un proveedor a un código que la web sabe explicar al propietario. */
+function upstreamCode(status) {
+  if (status === 401 || status === 403) return "upstream_auth"; // token inválido o sin permiso
+  if (status === 402) return "upstream_credits"; // sin créditos / sin facturación
+  return "upstream";
+}
+
+function failure(label, failures) {
+  for (const f of failures) console.error(`[ai] ${label} ${f.model} -> ${f.status}: ${f.body}`);
+  const first = failures[0];
+  const detail = failures.map((f) => `${f.model}: ${f.status || "network"} ${f.body}`.slice(0, 220)).join(" | ");
+  return httpErr(502, upstreamCode(first.status), `${label} failed (${first.status || "network"})`, detail);
+}
+
+/** Chat con el modelo de código. Prueba cada modelo de CODER_MODEL hasta que uno responda. */
 export async function chatUpstream(messages, { stream = false, maxTokens, temperature } = {}) {
-  const res = await fetchRetry(`${HF}/v1/chat/completions`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token()}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: CODER_MODEL(),
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
-      stream,
-      max_tokens: clamp(maxTokens, 1, 4096, 2048),
-      temperature: clamp(temperature, 0, 2, 0.4),
-    }),
-  });
-  if (!res.ok) throw httpErr(502, "upstream", `Code model failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
-  return res;
+  const key = coderKey();
+  const headers = { "content-type": "application/json", ...(key || !process.env.CODER_BASE_URL ? authHeader(key, "Code model") : {}) };
+  const failures = [];
+  for (const model of CODER_MODELS()) {
+    const res = await fetchRetry(`${coderBase()}/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+        stream,
+        max_tokens: clamp(maxTokens, 1, 4096, 2048),
+        temperature: clamp(temperature, 0, 2, 0.4),
+      }),
+    });
+    if (res.ok) { res.model = model; return res; }
+    failures.push({ model, status: res.status, body: (await res.text()).replace(/\s+/g, " ").slice(0, 300) });
+  }
+  throw failure("Code model", failures);
 }
 
+/** Respuesta completa (sin stream): { text, model }. */
 export async function chatText(messages, opts) {
-  const data = await (await chatUpstream(messages, opts)).json();
-  return data.choices?.[0]?.message?.content ?? "";
+  const res = await chatUpstream(messages, opts);
+  const data = await res.json();
+  return { text: data.choices?.[0]?.message?.content ?? "", model: res.model };
 }
 
+const EXT = { webm: "webm", ogg: "ogg", mp4: "m4a", mpeg: "mp3", mp3: "mp3", wav: "wav", "x-wav": "wav", flac: "flac" };
+
+/** Voz a texto: Hugging Face (audio crudo) o, si hay STT_BASE_URL, API compatible con OpenAI (multipart). */
 export async function transcribe(bytes, mime = "audio/webm") {
   if (!bytes?.byteLength) throw httpErr(400, "bad_request", "Empty audio");
   if (bytes.byteLength > MAX_AUDIO) throw httpErr(413, "too_large", "Audio too large (max 10 MB)");
-  const res = await fetchRetry(`${HF}/hf-inference/models/${STT_MODEL()}`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token()}`, "content-type": mime.split(";")[0] || "audio/webm" },
-    body: bytes,
-  });
-  if (!res.ok) throw httpErr(502, "upstream", `Whisper failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
+  const type = mime.split(";")[0] || "audio/webm";
+  let res;
+
+  if (sttBase()) {
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type }), `audio.${EXT[type.split("/")[1]] || "webm"}`);
+    form.append("model", STT_MODEL());
+    form.append("response_format", "json");
+    res = await fetchRetry(`${sttBase()}/audio/transcriptions`, {
+      method: "POST",
+      headers: sttKey() ? { authorization: `Bearer ${sttKey()}` } : {},
+      body: form,
+    });
+  } else {
+    res = await fetchRetry(`${HF}/hf-inference/models/${STT_MODEL()}`, {
+      method: "POST",
+      headers: { ...authHeader(process.env.HF_TOKEN, "Hugging Face"), "content-type": type },
+      body: bytes,
+    });
+  }
+  if (!res.ok) throw failure("Speech model", [{ model: STT_MODEL(), status: res.status, body: (await res.text()).replace(/\s+/g, " ").slice(0, 300) }]);
   return ((await res.json()).text || "").trim();
 }

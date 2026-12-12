@@ -1,0 +1,53 @@
+# Qwen3-Coder + Whisper en tu propia máquina, detrás de una pasarela con clave.
+# Expone una API compatible con OpenAI en http://TU-HOST:8080/v1
+#   POST /v1/chat/completions       -> Ollama (qwen3-coder:30b)
+#   POST /v1/audio/transcriptions   -> Speaches (faster-whisper)
+# Requisitos: Docker. Qwen3-Coder 30B (cuantizado Q4) ocupa ~19 GB de disco y ~20 GB de RAM/VRAM.
+# Es un MoE con solo 3B parámetros activos, así que también va en CPU (más lento) además de en GPU.
+#
+#   cp .env.example .env     # y pon SELF_HOST_KEY (openssl rand -hex 32)
+#   docker compose up -d
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    # GPU NVIDIA (requiere nvidia-container-toolkit): descomenta
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # Descarga el modelo una vez (tarda según tu conexión) y termina.
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on: [ollama]
+    restart: "no"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["/bin/sh", "-c", "until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull ${CODER_MODEL_TAG:-qwen3-coder:30b}"]
+
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu # para GPU: latest-cuda
+    restart: unless-stopped
+    volumes:
+      - hf-cache:/home/ubuntu/.cache/huggingface/hub
+
+  gateway:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [ollama, speaches]
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    environment:
+      SELF_HOST_KEY: ${SELF_HOST_KEY:?Define SELF_HOST_KEY en .env (openssl rand -hex 32)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  ollama:
+  hf-cache:

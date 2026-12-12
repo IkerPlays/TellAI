@@ -7,7 +7,7 @@
 import { db } from "../lib/db.mjs";
 import { handle, json, httpErr, readJson } from "../lib/http.mjs";
 import { requireApiKey, rateLimit } from "../lib/session.mjs";
-import { cleanMessages, chatText, chatUpstream, transcribe, CODER_MODEL } from "../lib/ai.mjs";
+import { cleanMessages, chatText, chatUpstream, transcribe } from "../lib/ai.mjs";
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw httpErr(405, "bad_request", "Use POST");
@@ -61,8 +61,8 @@ export default handle(async (req) => {
     });
   }
 
-  const [reply] = await Promise.all([chatText(cleanMessages(chat), opts), usage]);
-  return json({ transcript, reply, model: CODER_MODEL() });
+  const [{ text: reply, model }] = await Promise.all([chatText(cleanMessages(chat), opts), usage]);
+  return json({ transcript, reply, model });
 });
 
 export const config = { path: "/api/call" };
