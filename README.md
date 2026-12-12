@@ -37,17 +37,16 @@ Site settings, Environment variables:
 | `FIREBASE_DB_URL` | URL de la base, p. ej. `https://TU-PROYECTO-default-rtdb.firebaseio.com` |
 | `FIREBASE_CLIENT_EMAIL` | `client_email` de la cuenta de servicio |
 | `FIREBASE_PRIVATE_KEY` | `private_key` completa (con los `\n`) |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Opcionales: activan el botón de Google (ver abajo) |
+| `FIREBASE_PROJECT_ID` | Opcional: por defecto se toma del correo de la cuenta de servicio |
 | `CODER_MODEL`, `STT_MODEL` | Opcionales, para cambiar de modelo |
 
 (Alternativa: una sola variable `FIREBASE_SERVICE_ACCOUNT` con el JSON entero. Netlify limita el total de variables a 4 KB, por eso se recomiendan las dos separadas.)
 
-### 3. Inicio de sesión con Google (opcional)
+### 3. Inicio de sesión con Google (Firebase Authentication)
 
-1. En Google Cloud Console (el mismo proyecto que Firebase sirve), APIs y servicios, **Pantalla de consentimiento de OAuth**: configúrala (tipo externo) y publícala para que cualquiera pueda entrar.
-2. **Credenciales**, crear **ID de cliente de OAuth**, tipo *Aplicación web*.
-3. En *URI de redireccionamiento autorizados* añade `https://tellai-web.netlify.app/api/auth/google/callback` (y el de cualquier otro dominio que uses; coincide con el origen de la web).
-4. Copia el ID y el secreto a `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` en Netlify. Sin ellas el botón no aparece.
+1. Firebase Console, **Authentication**, *Get started*, pestaña **Sign-in method**, activa el proveedor **Google** (elige un correo de soporte).
+2. Authentication, **Settings**, *Authorized domains*: añade `tellai-web.netlify.app` (y cualquier otro dominio que uses).
+3. Nada más: no hay secretos de OAuth. El navegador usa el SDK de Firebase (`public/firebase-config.js`, configuración web pública) para abrir el popup de Google y envía el ID token a `POST /api/auth/google`. El servidor verifica la firma RS256 con los certificados públicos de Google, comprueba `aud`, `iss`, `exp`, proveedor `google.com` y correo verificado, y emite la sesión de TellAI.
 
 Si alguien entra con Google con un correo que ya tenía una cuenta de contraseña, la cuenta se vincula a Google, se elimina su contraseña y se revocan sus sesiones y API keys. Así quien registró ese correo antes (sin verificarlo) no conserva acceso.
 
