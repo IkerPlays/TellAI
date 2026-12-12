@@ -464,6 +464,15 @@ async function start(user) {
 (async () => {
   applyI18n();
   setBusy(false);
+  // Errores al volver del flujo de Google (?auth_error=codigo)
+  const params = new URLSearchParams(location.search);
+  const authError = params.get("auth_error");
+  if (authError) history.replaceState(null, "", location.pathname);
+  // Muestra el boton de Google solo si el servidor lo tiene configurado.
+  api("auth/providers").then((p) => { $("#google-box").hidden = !p.google; }).catch(() => {});
   try { await start((await api("auth/me")).user); }
-  catch { showAuth(); }
+  catch {
+    showAuth();
+    if (authError) $("#auth-error").textContent = t(`err_${authError}`, "") || t("err_generic");
+  }
 })();

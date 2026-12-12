@@ -12,7 +12,7 @@ Los modelos no corren en Netlify (un 30B no cabe en una función): se llaman por
 
 ## Funciones
 
-- Cuentas con correo y contraseña (scrypt, sesión en cookie HttpOnly de 30 días).
+- Cuentas con correo y contraseña (scrypt) o con Google; sesión en cookie HttpOnly de 30 días.
 - Chat con streaming, historial guardado por usuario, renombrar, borrar y regenerar respuestas, copiar mensajes.
 - Botón de micrófono: graba (máx. 2 min, con temporizador), transcribe con Whisper y escribe el texto en la caja.
 - Crear y revocar API keys desde la web (hasta 10 por usuario), con contador de uso.
@@ -37,11 +37,21 @@ Site settings, Environment variables:
 | `FIREBASE_DB_URL` | URL de la base, p. ej. `https://TU-PROYECTO-default-rtdb.firebaseio.com` |
 | `FIREBASE_CLIENT_EMAIL` | `client_email` de la cuenta de servicio |
 | `FIREBASE_PRIVATE_KEY` | `private_key` completa (con los `\n`) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Opcionales: activan el botón de Google (ver abajo) |
 | `CODER_MODEL`, `STT_MODEL` | Opcionales, para cambiar de modelo |
 
 (Alternativa: una sola variable `FIREBASE_SERVICE_ACCOUNT` con el JSON entero. Netlify limita el total de variables a 4 KB, por eso se recomiendan las dos separadas.)
 
-### 3. Desplegar
+### 3. Inicio de sesión con Google (opcional)
+
+1. En Google Cloud Console (el mismo proyecto que Firebase sirve), APIs y servicios, **Pantalla de consentimiento de OAuth**: configúrala (tipo externo) y publícala para que cualquiera pueda entrar.
+2. **Credenciales**, crear **ID de cliente de OAuth**, tipo *Aplicación web*.
+3. En *URI de redireccionamiento autorizados* añade `https://tellai-web.netlify.app/api/auth/google/callback` (y el de cualquier otro dominio que uses; coincide con el origen de la web).
+4. Copia el ID y el secreto a `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` en Netlify. Sin ellas el botón no aparece.
+
+Si alguien entra con Google con un correo que ya tenía una cuenta de contraseña, la cuenta se vincula a Google, se elimina su contraseña y se revocan sus sesiones y API keys. Así quien registró ese correo antes (sin verificarlo) no conserva acceso.
+
+### 4. Desplegar
 
 Conecta el repo a Netlify; `netlify.toml` ya define `public/` y `netlify/functions/`.
 
@@ -83,9 +93,10 @@ Límites: audio hasta 10 MB, 30 mensajes de contexto, 30 llamadas por minuto y c
 ## Estructura de datos (Firebase)
 
 ```
-users/{uid}                 cuenta (contraseña con hash scrypt)
+users/{uid}                 cuenta (hash scrypt de la contraseña y/o googleId)
 emailIndex/{email-b64}      uid
 sessions/{sha256(token)}    { uid, exp }
+userSessions/{uid}/{hash}   exp (para revocar todas las sesiones de un usuario)
 apiKeys/{sha256(clave)}     { uid, id }
 userKeys/{uid}/{id}         { name, prefix, createdAt, lastUsed, uses }
 chatIndex/{uid}/{chatId}    { title, updatedAt }

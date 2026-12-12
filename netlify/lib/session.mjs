@@ -26,7 +26,7 @@ export async function verifyPassword(pw, stored) {
 }
 
 // --- cookie de sesión -------------------------------------------------
-const parseCookies = (req) =>
+export const parseCookies = (req) =>
   Object.fromEntries((req.headers.get("cookie") || "").split(/;\s*/).filter(Boolean).map((c) => {
     const i = c.indexOf("=");
     return [c.slice(0, i), c.slice(i + 1)];
@@ -37,8 +37,26 @@ export const sessionCookie = (token, maxAge = SESSION_MS / 1000) =>
 
 export async function createSession(uid) {
   const token = randomBytes(32).toString("base64url");
-  await db.put(`sessions/${sha(token)}`, { uid, exp: Date.now() + SESSION_MS });
+  const hash = sha(token);
+  const exp = Date.now() + SESSION_MS;
+  // userSessions permite revocar todas las sesiones de un usuario.
+  await db.update({ [`sessions/${hash}`]: { uid, exp }, [`userSessions/${uid}/${hash}`]: exp });
   return token;
+}
+
+export async function revokeUserSessions(uid) {
+  const all = (await db.get(`userSessions/${uid}`)) || {};
+  const map = { [`userSessions/${uid}`]: null };
+  for (const h of Object.keys(all)) map[`sessions/${h}`] = null;
+  await db.update(map);
+  sessionCache.clear();
+}
+
+export async function revokeUserKeys(uid) {
+  const all = (await db.get(`userKeys/${uid}`)) || {};
+  const map = { [`userKeys/${uid}`]: null };
+  for (const k of Object.values(all)) map[`apiKeys/${k.hash}`] = null;
+  await db.update(map);
 }
 
 // Cache por instancia: evita una lectura a Firebase en cada petición. Se invalida al cerrar sesión.
