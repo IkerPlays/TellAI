@@ -1,6 +1,7 @@
 import { t, setLang, getLang, LANGS, applyI18n } from "./i18n.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { renderMarkdown, plainText } from "./markdown.js";
+import { highlight } from "./highlight.js";
 
 const $ = (s) => document.querySelector(s);
 const app = $("#app"), log = $("#log"), form = $("#form"), input = $("#input");
@@ -55,7 +56,7 @@ function codeBlock(raw) {
   const btn = document.createElement("button"); btn.type = "button"; btn.className = "copy"; btn.dataset.copy = "1"; btn.textContent = t("copy");
   head.append(lang, btn);
   const pre = document.createElement("pre"), code = document.createElement("code");
-  code.textContent = (m?.[2] ?? "").replace(/\n$/, "");
+  code.appendChild(highlight((m?.[2] ?? "").replace(/\n$/, ""), m?.[1]));
   pre.appendChild(code);
   wrap.append(head, pre);
   return wrap;
@@ -163,8 +164,18 @@ const downBtn = $("#down");
 log.addEventListener("scroll", () => { downBtn.hidden = nearBottom(); }, { passive: true });
 downBtn.addEventListener("click", () => log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }));
 function showHint() {
-  const p = document.createElement("p"); p.className = "hint"; p.textContent = t("hint");
-  log.replaceChildren(p);
+  const box = document.createElement("div"); box.className = "hint";
+  const logo = document.createElement("div"); logo.className = "hint-logo"; logo.innerHTML = '<svg class="ic"><use href="#i-spark"/></svg>';
+  const h = document.createElement("h2"); h.textContent = t("hintTitle");
+  const p = document.createElement("p"); p.textContent = t("hint");
+  const chips = document.createElement("div"); chips.className = "chips";
+  for (const k of ["chip1", "chip2", "chip3", "chip4"]) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.textContent = t(k);
+    b.addEventListener("click", () => { if (!state.busy) send(t(k + "p")); });
+    chips.appendChild(b);
+  }
+  box.append(logo, h, p, chips);
+  log.replaceChildren(box);
 }
 log.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-copy]");
@@ -300,6 +311,7 @@ async function send(text, { regenerate = false } = {}) {
   if (!regenerate) addMsg("user", text);
   const botEl = addMsg("assistant");
   typingDots(botEl);
+  botEl.classList.add("streaming");
   state.abort = new AbortController();
   let reply = "", raf = 0;
   const paint = () => { raf = 0; const stick = nearBottom(); renderMessage(botEl, reply); if (stick) log.scrollTop = log.scrollHeight; };
@@ -345,6 +357,7 @@ async function send(text, { regenerate = false } = {}) {
     if (e.name === "AbortError") { if (reply) { paint(); decorate(botEl); } else botEl.remove(); }
     else { showError(botEl, e); }
   } finally {
+    botEl.classList.remove("streaming");
     state.abort = null;
     setBusy(false);
     input.focus();
@@ -566,6 +579,20 @@ exportBtn.addEventListener("click", async () => {
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   } catch (e) { addMsg("assistant", handleError(e), "error-msg"); }
 });
+// Tema: automatico -> oscuro -> claro
+const THEMES = ["auto", "dark", "light"];
+function applyTheme(v) {
+  if (v === "auto") { delete document.documentElement.dataset.theme; localStorage.removeItem("tellai.theme"); }
+  else { document.documentElement.dataset.theme = v; localStorage.setItem("tellai.theme", v); }
+  $("#theme span").textContent = `${t("theme")}: ${t("theme_" + v)}`;
+}
+const curTheme = () => document.documentElement.dataset.theme || "auto";
+$("#theme").addEventListener("click", () => applyTheme(THEMES[(THEMES.indexOf(curTheme()) + 1) % 3]));
+// Atajos: Ctrl/Cmd+K chat nuevo, "/" enfoca la caja
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (!app.hidden && !document.querySelector("dialog[open]")) newChat(); }
+  else if (e.key === "/" && !e.ctrlKey && !e.metaKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) && !document.querySelector("dialog[open]") && !app.hidden) { e.preventDefault(); input.focus(); }
+});
 const settingsDlg = $("#settings");
 $("#open-settings").addEventListener("click", async () => {
   $("#settings-error").textContent = ""; $("#settings-ok").textContent = "";
@@ -611,7 +638,7 @@ for (const sel of [$("#lang"), $("#lang-auth")]) {
     setLang(sel.value);
     $("#lang").value = $("#lang-auth").value = getLang();
     setMode(mode); setBusy(state.busy); input.placeholder = t("placeholder");
-    renderChats();
+    renderChats(); applyTheme(curTheme());
     if (!state.chatId && !log.querySelector(".msg")) showHint();
   });
 }
@@ -627,6 +654,7 @@ async function start(user) {
 }
 (async () => {
   applyI18n();
+  applyTheme(curTheme());
   setBusy(false);
   // Vuelta de signInWithRedirect (fallback cuando el popup esta bloqueado)
   if (sessionStorage.getItem("fbRedirect")) {

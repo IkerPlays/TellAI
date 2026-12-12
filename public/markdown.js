@@ -6,14 +6,14 @@
 const INLINE = new RegExp(
   [
     "(`[^`\\n]+`)", // 1 codigo
-    "(\\*\\*\\*(?=\\S)[^\\n]+?(?<=\\S)\\*\\*\\*)", // 2 negrita + cursiva
-    "(\\*\\*(?=\\S)[^\\n]+?(?<=\\S)\\*\\*)", // 3 negrita
-    "((?<![\\w])__(?=\\S)[^\\n]+?(?<=\\S)__(?![\\w]))", // 4 negrita _
-    "(~~(?=\\S)[^\\n]+?(?<=\\S)~~)", // 5 tachado
+    "(\\*\\*\\*(?=\\S)[^\\n]+?\\*\\*\\*)", // 2 negrita + cursiva
+    "(\\*\\*(?=\\S)[^\\n]+?\\*\\*)", // 3 negrita
+    "(__(?=\\S)[^\\n]+?__)", // 4 negrita _
+    "(~~(?=\\S)[^\\n]+?~~)", // 5 tachado
     "(\\[[^\\]\\n]+\\]\\((?:https?:\\/\\/|mailto:)[^)\\s]+\\))", // 6 enlace
     "(https?:\\/\\/[^\\s<>\\]]*[^\\s<>\\].,;:!?'\")])", // 7 URL suelta
-    "(\\*(?=[^\\s*])[^*\\n]+?(?<=[^\\s*])\\*)", // 8 cursiva
-    "((?<![\\w])_(?=[^\\s_])[^_\\n]+?(?<=[^\\s_])_(?![\\w]))", // 9 cursiva _
+    "(\\*(?=[^\\s*])[^*\\n]+?\\*)", // 8 cursiva
+    "(_(?=[^\\s_])[^_\\n]+?_)", // 9 cursiva _
     "(\\\\[\\\\`*_{}\\[\\]()#+\\-.!~|>])", // 10 caracter escapado
   ].join("|"),
   "g",
@@ -27,11 +27,16 @@ function link(parent, href, label) {
 }
 
 export function inline(parent, text) {
-  let last = 0;
-  for (const m of text.matchAll(INLINE)) {
+  let last = 0, m;
+  const re = new RegExp(INLINE.source, "g"); // propia por llamada: inline() es recursiva
+  while ((m = re.exec(text))) {
+    const s = m[0], end = m.index + s.length;
+    // Comprobaciones que antes hacian los lookbehind (no los usamos: Safari < 16.4 no los soporta y rompia toda la app)
+    const bad = ((m[2] || m[3] || m[4] || m[5] || m[8] || m[9]) && /\s$/.test(s.slice(1, -1)))
+      || ((m[4] || m[9]) && (/\w/.test(text[m.index - 1] || "") || /\w/.test(text[end] || "")));
+    if (bad) { re.lastIndex = m.index + 1; continue; }
     if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-    last = m.index + m[0].length;
-    const s = m[0];
+    last = end;
     let el;
     if (m[1]) { el = document.createElement("code"); el.className = "inline"; el.textContent = s.slice(1, -1); }
     else if (m[2]) { el = document.createElement("strong"); const i = document.createElement("em"); inline(i, s.slice(3, -3)); el.appendChild(i); }
@@ -56,7 +61,14 @@ const splitRow = (line) => {
   let s = line.trim();
   if (s.startsWith("|")) s = s.slice(1);
   if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
-  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+  const cells = []; let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && s[i + 1] === "|") { cur += "|"; i++; }
+    else if (s[i] === "|") { cells.push(cur.trim()); cur = ""; }
+    else cur += s[i];
+  }
+  cells.push(cur.trim());
+  return cells;
 };
 const isTableStart = (lines, i) => lines[i].includes("|") && i + 1 < lines.length && lines[i + 1].includes("-") && TSEP.test(lines[i + 1]) && splitRow(lines[i]).length >= 2;
 const startsBlock = (lines, i) => HEADING.test(lines[i]) || HR.test(lines[i]) || QUOTE.test(lines[i]) || LIST.test(lines[i]) || isTableStart(lines, i);
@@ -161,7 +173,8 @@ export function plainText(raw) {
     .replace(/^\s*\||\|\s*$/gm, "")
     .replace(/\s*\|\s*/g, ", ")
     .replace(/^\s*(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
-    .replace(/(\*\*\*|\*\*|__|~~|\*|(?<!\w)_|_(?!\w))/g, "")
+    .replace(/\*\*\*|\*\*|__|~~|\*/g, "")
+    .replace(/(^|\W)_+|_+(?=\W|$)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
