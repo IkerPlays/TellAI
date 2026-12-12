@@ -3,7 +3,7 @@ import { db } from "../lib/db.mjs";
 import { json, handle, readJson, httpErr } from "../lib/http.mjs";
 import {
   requireSameOrigin, requireUser, rateLimitIp, randomId, emailKey,
-  hashPassword, verifyPassword, createSession, sessionCookie,
+  hashPassword, verifyPassword, createSession, sessionCookie, forgetSession,
 } from "../lib/session.mjs";
 
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
@@ -31,6 +31,7 @@ export default handle(async (req) => {
   if (action === "logout") {
     try {
       const { hash } = await requireUser(req);
+      forgetSession(hash);
       await db.del(`sessions/${hash}`);
     } catch {}
     return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });

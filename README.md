@@ -13,8 +13,8 @@ Los modelos no corren en Netlify (un 30B no cabe en una función): se llaman por
 ## Funciones
 
 - Cuentas con correo y contraseña (scrypt, sesión en cookie HttpOnly de 30 días).
-- Chat con streaming, historial guardado por usuario, renombrar y borrar chats.
-- Botón de micrófono: graba, transcribe con Whisper y escribe el texto en la caja.
+- Chat con streaming, historial guardado por usuario, renombrar, borrar y regenerar respuestas, copiar mensajes.
+- Botón de micrófono: graba (máx. 2 min, con temporizador), transcribe con Whisper y escribe el texto en la caja.
 - Crear y revocar API keys desde la web (hasta 10 por usuario), con contador de uso.
 - Interfaz en 6 idiomas: es, en, fr, de, pt, it (detecta el del navegador).
 - Tema claro y oscuro automático, responsive.
@@ -62,7 +62,19 @@ curl https://tellai-web.netlify.app/api/call \
   -F audio=@pregunta.wav
 ```
 
-También acepta `messages` (`[{role, content}]`) y `audio_base64` + `audio_mime` en JSON.
+También acepta `messages` (`[{role, content}]`) y `audio_base64` + `audio_mime` en JSON, y estas opciones:
+
+| Campo | Descripción |
+|---|---|
+| `stream` | `true` devuelve SSE en formato OpenAI (`data: {"choices":[{"delta":{"content":"..."}}]}` y `data: [DONE]`). Si había audio, el primer evento es `event: transcript`. Evita el límite de tiempo de las funciones en respuestas largas. |
+| `max_tokens` | 1 a 4096 (por defecto 2048) |
+| `temperature` | 0 a 2 (por defecto 0.4) |
+
+```bash
+curl -N https://tellai-web.netlify.app/api/call \
+  -H "Authorization: Bearer $TELLAI_KEY" -H "Content-Type: application/json" \
+  -d '{"prompt":"Explica los closures en JS","stream":true}'
+```
 
 Respuesta: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
 
@@ -84,5 +96,6 @@ Las claves y los tokens de sesión solo se guardan como hash SHA-256.
 
 ## Notas
 
-- El límite de peticiones es en memoria por instancia de función (mejor esfuerzo). Para un límite estricto hace falta un almacén compartido.
-- Las funciones de Netlify tienen límite de tiempo; el chat usa streaming, pero `/api/call` devuelve la respuesta completa y puede cortarse en respuestas muy largas.
+- El límite de peticiones y la caché de sesión (15 s) viven en memoria de cada instancia de función (mejor esfuerzo). Un límite estricto necesitaría un almacén compartido.
+- Las llamadas a los modelos se reintentan una vez ante 429, 5xx o error de red.
+- Las funciones de Netlify tienen límite de tiempo: para respuestas largas usa `stream: true`.

@@ -41,16 +41,27 @@ export async function createSession(uid) {
   return token;
 }
 
+// Cache por instancia: evita una lectura a Firebase en cada petición. Se invalida al cerrar sesión.
+const SESSION_CACHE_MS = 15_000;
+const sessionCache = new Map(); // hash -> { uid, exp, until }
+export const forgetSession = (hash) => sessionCache.delete(hash);
+
 /** Devuelve { uid, hash } de la sesión o lanza 401. */
 export async function requireUser(req) {
   const token = parseCookies(req)[COOKIE];
   if (!token) throw httpErr(401, "unauthorized", "Not signed in");
   const hash = sha(token);
+  const now = Date.now();
+  const hit = sessionCache.get(hash);
+  if (hit && hit.until > now && hit.exp > now) return { uid: hit.uid, hash };
   const s = await db.get(`sessions/${hash}`);
-  if (!s || s.exp < Date.now()) {
+  if (!s || s.exp < now) {
+    sessionCache.delete(hash);
     if (s) db.del(`sessions/${hash}`).catch(() => {});
     throw httpErr(401, "unauthorized", "Session expired");
   }
+  if (sessionCache.size > 2000) sessionCache.clear();
+  sessionCache.set(hash, { uid: s.uid, exp: s.exp, until: now + SESSION_CACHE_MS });
   return { uid: s.uid, hash };
 }
 
