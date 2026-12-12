@@ -4,20 +4,22 @@ Chat de programación con voz, en web y por API. Desplegado en Netlify (`tellai-
 
 | Función | Modelo | Vía |
 |---|---|---|
-| Chat / código (a elegir) | `meta/muse-ember-1.1:free`, `~recursive/flint-latest:free`, `nvidia/nemotron-3-ultra-550b-a55b:free` | OpenRouter |
-| Voz a texto | `fish-audio/transcribe-2-pro:free` | OpenRouter |
+| Chat / código (a elegir) | 11 modelos gratuitos (tabla abajo) | OpenRouter |
+| Voz a texto | `fish-audio/transcribe-2-pro:free`, con respaldo en modelos de chat con audio | OpenRouter |
 | Texto a voz | `fish-audio/s3-pro:free` | OpenRouter |
-| Cuentas, claves API, chats | Firebase Realtime Database | REST con cuenta de servicio |
+| Cuentas, claves API, chats, ajustes | Firebase Realtime Database | REST con cuenta de servicio |
 
 Los modelos no corren en Netlify: se llaman por API. La lista de modelos permitidos está en `netlify/lib/models.mjs` (una línea por modelo); cualquier otro se rechaza con `invalid_model`, así nadie puede gastar tu clave en modelos de pago.
 
 ## Funciones
 
 - Cuentas con correo y contraseña (scrypt) o con Google; sesión en cookie HttpOnly de 30 días.
-- Chat con streaming, historial guardado por usuario, renombrar, borrar y regenerar respuestas, copiar mensajes.
+- Chat con streaming, historial guardado por usuario, buscar, renombrar, borrar, exportar a Markdown, regenerar respuestas y copiar mensajes.
+- Respuestas con Markdown completo: negrita, cursiva, tachado, títulos, listas (anidadas y de tareas), citas, tablas con alineación, enlaces y bloques de código con botón de copiar.
+- Ajustes: instrucciones personalizadas que se añaden a todos tus chats y a las llamadas de API hechas con tus claves.
 - Selector de modelo en la cabecera del chat (se recuerda y se guarda por chat).
 - Botón de altavoz en cada respuesta: la lee en voz alta (texto a voz).
-- Botón de micrófono: graba (máx. 2 min, con temporizador), transcribe y escribe el texto en la caja.
+- Botón de micrófono: graba (máx. 2 min), convierte el audio a WAV 16 kHz en el navegador, transcribe y escribe el texto en la caja.
 - Crear y revocar API keys desde la web (hasta 10 por usuario), con contador de uso.
 - Interfaz en 6 idiomas: es, en, fr, de, pt, it (detecta el del navegador).
 - Tema claro y oscuro automático, responsive.
@@ -63,9 +65,25 @@ Todo pasa por **OpenRouter** con una sola clave (`OPENROUTER_API_KEY`):
 
 | Uso | Endpoint | Modelo |
 |---|---|---|
-| Chat | `POST /api/v1/chat/completions` | el elegido de los 3 de la tabla de arriba (por defecto el primero) |
-| Voz a texto | `POST /api/v1/audio/transcriptions` | `fish-audio/transcribe-2-pro:free` |
+| Chat | `POST /api/v1/chat/completions` | el elegido de la lista (por defecto el primero) |
+| Voz a texto | `POST /api/v1/audio/transcriptions` | `fish-audio/transcribe-2-pro:free` y, si falla o no oye nada, `meta/muse-ember-1.1:free` y `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` (aceptan audio por chat) |
 | Texto a voz | `POST /api/v1/audio/speech` (MP3) | `fish-audio/s3-pro:free` |
+
+Modelos de chat (todos con precio 0 de entrada y salida en el catálogo de OpenRouter; los de la lista se pueden ver en `GET /api/models`):
+
+| Modelo | Contexto | Notas |
+|---|---|---|
+| `meta/muse-ember-1.1:free` | 1M | visión, audio (por defecto) |
+| `~recursive/flint-latest:free`, `recursive/flint-v1.1:free` | 262k | razonamiento |
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | 1M | razonamiento |
+| `nvidia/nemotron-3.5-super-vl:free` | 1M | razonamiento, visión |
+| `nvidia/nemotron-3.5-lightning:free` | 1M | razonamiento, rápido |
+| `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | 256k | razonamiento, visión, audio |
+| `google/gemma-4-31b-it:free`, `google/gemma-4-26b-a4b-it:free` | 262k | razonamiento, visión |
+| `liquid/lfm-3-1.7b:free` | 262k | muy pequeño y rápido |
+| `openrouter/free` | 200k | automático: OpenRouter elige un modelo gratuito disponible |
+
+De los modelos gratuitos de voz a texto, `fish-audio/transcribe-2-pro:free` es el único con precio 0 en el catálogo. Por eso el respaldo usa modelos de chat con entrada de audio.
 
 Variables opcionales: `DEFAULT_CHAT_MODEL` (uno de la lista), `STT_MODEL`, `TTS_MODEL`.
 
@@ -98,6 +116,7 @@ También acepta `messages` (`[{role, content}]`) y `audio_base64` + `audio_mime`
 |---|---|
 | `stream` | `true` devuelve SSE en formato OpenAI (`data: {"choices":[{"delta":{"content":"..."}}]}` y `data: [DONE]`). Si había audio, el primer evento es `event: transcript`. Evita el límite de tiempo de las funciones en respuestas largas. |
 | `model` | Uno de `GET /api/models` (por defecto el primero). Otro valor devuelve `400 invalid_model`. En multipart también va como campo `model`. |
+| `system` | Instrucciones extra para esa llamada (máx. 1500 caracteres). Si falta se usan las de Ajustes de la cuenta. |
 | `max_tokens` | 1 a 16384 (por defecto 4096) |
 | `temperature` | 0 a 2 (por defecto 0.4) |
 
@@ -113,7 +132,7 @@ Otros endpoints (aceptan la API key o la sesión de la web):
 # Lista de modelos (sin autenticación)
 curl https://tellai-web.netlify.app/api/models
 
-# Voz a texto: audio crudo -> { "text": "..." }
+# Voz a texto: audio crudo -> { "text": "...", "model": "..." }  (?lang=es opcional; mejor WAV o MP3)
 curl https://tellai-web.netlify.app/api/transcribe \
   -H "Authorization: Bearer $TELLAI_KEY" -H "Content-Type: audio/wav" --data-binary @pregunta.wav
 

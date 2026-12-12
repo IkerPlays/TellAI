@@ -1,9 +1,19 @@
-// Modelos disponibles. Son los únicos que se pueden elegir desde la web y desde la API, para que nadie
-// pueda gastar tu clave de OpenRouter en modelos de pago. Para añadir uno: una línea en CHAT_MODELS.
+// Modelos disponibles (todos gratuitos en OpenRouter: precio 0 de entrada y de salida).
+// Son los únicos que se pueden elegir desde la web y desde la API, para que nadie pueda gastar tu
+// clave en modelos de pago. Para añadir uno: una línea en CHAT_MODELS.
+//   ctx: contexto en miles de tokens · reasoning: piensa antes de responder · vision: acepta imágenes
 export const CHAT_MODELS = [
-  { id: "meta/muse-ember-1.1:free", name: "Meta Muse Ember 1.1" },
-  { id: "~recursive/flint-latest:free", name: "Recursive Flint (latest)" },
-  { id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA Nemotron 3 Ultra 550B", reasoning: true },
+  { id: "meta/muse-ember-1.1:free", name: "Meta Muse Ember 1.1", ctx: 1048, vision: true, audio: true },
+  { id: "~recursive/flint-latest:free", name: "Recursive Flint (latest)", ctx: 262, reasoning: true },
+  { id: "recursive/flint-v1.1:free", name: "Recursive Flint 1.1", ctx: 262, reasoning: true },
+  { id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA Nemotron 3 Ultra 550B", ctx: 1000, reasoning: true },
+  { id: "nvidia/nemotron-3.5-super-vl:free", name: "NVIDIA Nemotron 3.5 Super VL", ctx: 1000, reasoning: true, vision: true },
+  { id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA Nemotron 3.5 Lightning", ctx: 1000, reasoning: true },
+  { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA Nemotron 3 Nano Omni", ctx: 256, reasoning: true, vision: true, audio: true },
+  { id: "google/gemma-4-31b-it:free", name: "Google Gemma 4 31B", ctx: 262, reasoning: true, vision: true },
+  { id: "google/gemma-4-26b-a4b-it:free", name: "Google Gemma 4 26B A4B", ctx: 262, reasoning: true, vision: true },
+  { id: "liquid/lfm-3-1.7b:free", name: "Liquid LFM 3 1.7B", ctx: 262, reasoning: true },
+  { id: "openrouter/free", name: "OpenRouter Auto (free)", ctx: 200, reasoning: true, vision: true },
 ];
 
 export const isChatModel = (id) => CHAT_MODELS.some((m) => m.id === id);
@@ -12,13 +22,20 @@ export const isChatModel = (id) => CHAT_MODELS.some((m) => m.id === id);
 export const defaultChatModel = () =>
   isChatModel(process.env.DEFAULT_CHAT_MODEL) ? process.env.DEFAULT_CHAT_MODEL : CHAT_MODELS[0].id;
 
+// Voz a texto: primero el modelo dedicado; si falla (límite, formato, caída) se prueban modelos de chat
+// gratuitos que aceptan audio, pidiéndoles la transcripción.
 export const sttModel = () => process.env.STT_MODEL || "fish-audio/transcribe-2-pro:free";
+export const sttFallbacks = () => CHAT_MODELS.filter((m) => m.audio).map((m) => m.id);
 export const ttsModel = () => process.env.TTS_MODEL || "fish-audio/s3-pro:free";
 
 /** Lo que ven la web y la API en GET /api/models. */
 export const publicModels = () => ({
-  chat: CHAT_MODELS.map((m) => ({ id: m.id, name: m.name, reasoning: Boolean(m.reasoning), default: m.id === defaultChatModel() })),
+  chat: CHAT_MODELS.map((m) => ({
+    id: m.id, name: m.name, context: m.ctx * 1000, reasoning: Boolean(m.reasoning), vision: Boolean(m.vision), audio: Boolean(m.audio),
+    default: m.id === defaultChatModel(),
+  })),
   default: defaultChatModel(),
   stt: sttModel(),
+  stt_fallbacks: sttFallbacks(),
   tts: ttsModel(),
 });

@@ -25,6 +25,7 @@ export default handle(async (req) => {
   let history = [];
   let title;
   let chatModel; // modelo guardado en el chat
+  const instructionsP = db.get(`userSettings/${uid}/instructions`).catch(() => "");
   if (id) {
     if (!CHAT_ID.test(id)) throw httpErr(400, "bad_request", "Invalid chat id");
     const [meta, msgs] = await Promise.all([db.get(`chatIndex/${uid}/${id}`), db.get(`chatData/${uid}/${id}`)]);
@@ -49,7 +50,7 @@ export default handle(async (req) => {
   // Modelo: el pedido; si no, el del chat; si no, el de por defecto. Un modelo guardado que ya no exista se ignora.
   let model;
   try { model = resolveModel(body.model ?? chatModel); } catch (e) { if (body.model) throw e; model = resolveModel(); }
-  const upstream = await chatUpstream(cleanMessages(stored), { stream: true, model });
+  const upstream = await chatUpstream(cleanMessages(stored), { stream: true, model, instructions: await instructionsP });
 
   const save = (msgs) =>
     db.update({
