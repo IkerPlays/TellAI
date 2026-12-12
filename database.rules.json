@@ -59,6 +59,13 @@
       }
     },
 
+    "userSettings": {
+      "$uid": {
+        "instructions": { ".validate": "newData.isString() && newData.val().length <= 1500" },
+        "$other": { ".validate": false }
+      }
+    },
+
     "chatIndex": {
       "$uid": {
         "$chatId": {

@@ -1,5 +1,6 @@
 import { t, setLang, getLang, LANGS, applyI18n } from "./i18n.js";
 import { firebaseConfig } from "./firebase-config.js";
+import { renderMarkdown, plainText } from "./markdown.js";
 
 const $ = (s) => document.querySelector(s);
 const app = $("#app"), log = $("#log"), form = $("#form"), input = $("#input");
@@ -46,18 +47,6 @@ function handleError(e) {
 }
 
 // ---------- Render (Markdown minimo y seguro, solo DOM) ----------
-function inline(parent, text) {
-  text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).forEach((part) => {
-    if (!part) return;
-    let el;
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      el = document.createElement("code"); el.className = "inline"; el.textContent = part.slice(1, -1);
-    } else if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      el = document.createElement("strong"); el.textContent = part.slice(2, -2);
-    } else el = document.createTextNode(part);
-    parent.appendChild(el);
-  });
-}
 function codeBlock(raw) {
   const m = raw.match(/^```([^\n`]*)\n?([\s\S]*?)(?:```)?$/);
   const wrap = document.createElement("div"); wrap.className = "code";
@@ -74,14 +63,7 @@ function codeBlock(raw) {
 function renderMessage(el, text) {
   el._raw = text; // texto original, para copiar
   const frag = document.createDocumentFragment();
-  text.split(/(```[\s\S]*?(?:```|$))/g).forEach((part) => {
-    if (!part) return;
-    if (part.startsWith("```")) return frag.appendChild(codeBlock(part));
-    part.split(/\n{2,}/).forEach((para) => {
-      if (!para.trim()) return;
-      const p = document.createElement("p"); inline(p, para.replace(/^\n+|\n+$/g, "")); frag.appendChild(p);
-    });
-  });
+  renderMarkdown(frag, text, codeBlock);
   el.replaceChildren(frag);
 }
 const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
@@ -116,7 +98,7 @@ async function loadModels() {
   try {
     const data = await api("models");
     state.models = data.chat;
-    modelSel.replaceChildren(...data.chat.map((m) => { const o = document.createElement("option"); o.value = m.id; o.textContent = m.name; return o; }));
+    modelSel.replaceChildren(...data.chat.map((m) => { const o = document.createElement("option"); o.value = m.id; o.textContent = m.name + (m.vision ? " · " + t("tagVision") : "") + (m.reasoning ? " · " + t("tagReasoning") : ""); return o; }));
     const saved = localStorage.getItem(MODEL_KEY);
     setModel(data.chat.some((m) => m.id === saved) ? saved : data.default);
   } catch { modelSel.disabled = true; }
@@ -130,9 +112,7 @@ modelSel.addEventListener("change", () => { state.model = modelSel.value; localS
 // ---------- Leer en voz alta (texto a voz) ----------
 let player = null; // { audio, btn }
 const audioCache = new Map(); // texto -> URL blob
-function speakText(raw) {
-  return raw.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`([^`]*)`/g, "$1").replace(/\*\*/g, "").replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim().slice(0, 4000);
-}
+function speakText(raw) { return plainText(raw).slice(0, 4000); }
 function stopSpeaking() {
   if (!player) return;
   player.audio.pause(); player.btn.classList.remove("speaking"); player.btn.title = t("speak"); player = null;
@@ -211,11 +191,15 @@ log.addEventListener("click", async (e) => {
 
 // ---------- Chats ----------
 function renderChats() {
+  updateExport();
   chatsEl.replaceChildren();
   if (!state.chats.length) {
     const p = document.createElement("p"); p.className = "empty"; p.textContent = t("noChats"); chatsEl.appendChild(p); return;
   }
-  for (const c of state.chats) {
+  const q = $("#search").value.trim().toLowerCase();
+  const shown = q ? state.chats.filter((c) => c.title.toLowerCase().includes(q)) : state.chats;
+  if (!shown.length) { const p = document.createElement("p"); p.className = "empty"; p.textContent = t("noResults"); chatsEl.appendChild(p); return; }
+  for (const c of shown) {
     const row = document.createElement("div");
     row.className = `chat-item${c.id === state.chatId ? " active" : ""}`;
     const open = document.createElement("button"); open.className = "open"; open.textContent = c.title; open.dataset.id = c.id;
@@ -381,6 +365,26 @@ input.addEventListener("keydown", (e) => {
 });
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 180) + "px"; });
 
+// Decodifica la grabacion y la reescribe como WAV PCM 16 bit, mono, 16 kHz (3,8 MB como maximo en 2 min).
+async function toWav(blob) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  const ctx = new Ctx();
+  try {
+    const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const RATE = 16000, frames = Math.max(1, Math.ceil(decoded.duration * RATE));
+    const off = new OfflineAudioContext(1, frames, RATE);
+    const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
+    const pcm = (await off.startRendering()).getChannelData(0);
+    const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+    const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    w(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, pcm.length * 2, true);
+    for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
+    return new Blob([buf], { type: "audio/wav" });
+  } finally { ctx.close().catch(() => {}); }
+}
+
 // ---------- Voz: graba -> /api/transcribe -> texto en la caja ----------
 const MAX_REC_S = 120;
 let recorder = null, recTimer = 0;
@@ -406,13 +410,17 @@ micBtn.addEventListener("click", async () => {
     input.placeholder = t("transcribing");
     try {
       if (!blob.size) throw new Error(t("err_generic"));
-      const res = await fetch("/api/transcribe", { method: "POST", headers: { "content-type": blob.type }, body: blob });
+      // Se convierte a WAV mono 16 kHz: es el formato que aceptan todos los modelos de voz (webm/opus no).
+      const audio = (await toWav(blob).catch(() => null)) || blob;
+      const res = await fetch(`/api/transcribe?lang=${getLang()}`, { method: "POST", headers: { "content-type": audio.type }, body: audio, signal: AbortSignal.timeout(60_000) })
+        .catch(() => { throw new Error(t("err_network")); });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw apiError(data, res.status);
+      if (!data.text) throw Object.assign(new Error(t("err_no_speech")), { status: 422 });
       input.value = `${input.value} ${data.text}`.trim();
       input.dispatchEvent(new Event("input"));
       input.focus();
-    } catch (e) { addMsg("assistant", handleError(e), "error-msg"); }
+    } catch (e) { const el = addMsg("assistant", "", "error-msg"); showError(el, e); }
     finally { input.placeholder = t("placeholder"); micBtn.disabled = false; }
   };
   recorder.start();
@@ -542,6 +550,35 @@ $("#open-keys").addEventListener("click", async () => {
   try { await loadKeys(); } catch (e) { $("#keys-error").textContent = handleError(e); }
 });
 $("#keys-close").onclick = () => keysDlg.close();
+
+// ---------- Buscar, exportar, ajustes ----------
+$("#search").addEventListener("input", renderChats);
+const exportBtn = $("#export");
+function updateExport() { exportBtn.hidden = !state.chatId; }
+exportBtn.addEventListener("click", async () => {
+  if (!state.chatId) return;
+  try {
+    const data = await api(`chats/${state.chatId}`);
+    const md = `# ${data.title}\n\n` + data.messages.map((m) => `**${m.role === "user" ? "User" : "TellAI"}**\n\n${m.content}`).join("\n\n---\n\n") + "\n";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+    a.download = (data.title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 50) || "chat") + ".md";
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { addMsg("assistant", handleError(e), "error-msg"); }
+});
+const settingsDlg = $("#settings");
+$("#open-settings").addEventListener("click", async () => {
+  $("#settings-error").textContent = ""; $("#settings-ok").textContent = "";
+  settingsDlg.showModal();
+  try { $("#instructions").value = (await api("settings")).instructions; } catch (e) { $("#settings-error").textContent = handleError(e); }
+});
+$("#settings-close").onclick = () => settingsDlg.close();
+$("#settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#settings-error").textContent = ""; $("#settings-ok").textContent = "";
+  try { await api("settings", { method: "PUT", body: { instructions: $("#instructions").value } }); $("#settings-ok").textContent = t("saved"); }
+  catch (err) { $("#settings-error").textContent = handleError(err); }
+});
 $("#key-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {

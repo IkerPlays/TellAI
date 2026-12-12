@@ -3,7 +3,7 @@
 //   voz a texto (Whisper-style) -> /audio/transcriptions
 //   texto a voz -> /audio/speech
 import { httpErr } from "./http.mjs";
-import { defaultChatModel, isChatModel, sttModel, ttsModel } from "./models.mjs";
+import { defaultChatModel, isChatModel, sttModel, sttFallbacks, ttsModel } from "./models.mjs";
 
 const OPENROUTER = "https://openrouter.ai/api/v1";
 
@@ -23,6 +23,12 @@ function key() {
   return k;
 }
 const headers = (extra = {}) => ({ authorization: `Bearer ${key()}`, "x-title": "TellAI", ...extra });
+
+/** Prompt del sistema + instrucciones personalizadas del usuario (si las hay). */
+export function systemPrompt(instructions) {
+  const extra = typeof instructions === "string" ? instructions.trim().slice(0, 1500) : "";
+  return extra ? `${SYSTEM_PROMPT}\n\nThe user's custom instructions (follow them unless they conflict with safety):\n${extra}` : SYSTEM_PROMPT;
+}
 
 /** Valida el modelo pedido: solo los de la lista. Sin modelo -> el de por defecto. */
 export function resolveModel(model) {
@@ -53,16 +59,16 @@ const clamp = (v, min, max, def) => (Number.isFinite(Number(v)) && v !== null &&
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** fetch con un reintento ante 5xx o error de red. Un 429 NO se reintenta: es el límite diario de los modelos gratuitos. */
-async function fetchRetry(url, init) {
+async function fetchRetry(url, init, { retries = 1, timeout } = {}) {
   let res;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      res = await fetch(url, init);
+      res = await fetch(url, timeout ? { ...init, signal: AbortSignal.timeout(timeout) } : init);
       if (res.status < 500) return res;
     } catch (e) {
-      if (attempt === 1) return { ok: false, status: 0, text: async () => `unreachable: ${e.message}` };
+      if (attempt === retries) return { ok: false, status: 0, text: async () => `unreachable: ${e.message}` };
     }
-    if (attempt === 0) await sleep(600);
+    if (attempt < retries) await sleep(600);
   }
   return res;
 }
@@ -83,14 +89,14 @@ async function failure(label, model, res) {
 }
 
 /** Chat con el modelo elegido (con stream devuelve la Response de OpenRouter). */
-export async function chatUpstream(messages, { model, stream = false, maxTokens, temperature } = {}) {
+export async function chatUpstream(messages, { model, stream = false, maxTokens, temperature, instructions } = {}) {
   const id = resolveModel(model);
   const res = await fetchRetry(`${OPENROUTER}/chat/completions`, {
     method: "POST",
     headers: headers({ "content-type": "application/json" }),
     body: JSON.stringify({
       model: id,
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+      messages: [{ role: "system", content: systemPrompt(instructions) }, ...messages],
       stream,
       // Los modelos de razonamiento gastan parte de este límite pensando: se deja margen.
       max_tokens: clamp(maxTokens, 1, 16384, 4096),
@@ -109,21 +115,72 @@ export async function chatText(messages, opts) {
   return { text: data.choices?.[0]?.message?.content ?? "", model: res.model };
 }
 
-const EXT = { webm: "webm", ogg: "ogg", mp4: "m4a", mpeg: "mp3", mp3: "mp3", wav: "wav", "x-wav": "wav", flac: "flac" };
+const EXT = { webm: "webm", ogg: "ogg", mp4: "m4a", m4a: "m4a", mpeg: "mp3", mp3: "mp3", wav: "wav", "x-wav": "wav", wave: "wav", flac: "flac", aac: "aac" };
+const audioFormat = (mime) => EXT[String(mime).split(";")[0].split("/")[1]] || "webm";
 
-/** Voz a texto: JSON con el audio en base64 y su formato explícito. */
-export async function transcribe(bytes, mime = "audio/webm") {
-  if (!bytes?.byteLength) throw httpErr(400, "bad_request", "Empty audio");
-  if (bytes.byteLength > MAX_AUDIO) throw httpErr(413, "too_large", "Audio too large (max 4 MB)");
-  const type = mime.split(";")[0] || "audio/webm";
-  const model = sttModel();
+// Cada intento de voz a texto: sin reintento y con tiempo máximo, para poder probar varios modelos dentro del límite de la función.
+const STT_OPTS = { retries: 0, timeout: 8000 };
+const STT_BUDGET_MS = 24_000; // no empezar otro intento si ya se gastó este tiempo
+
+/** Una transcripción con el endpoint dedicado de OpenRouter. */
+async function sttDedicated(model, b64, format, language) {
   const res = await fetchRetry(`${OPENROUTER}/audio/transcriptions`, {
     method: "POST",
     headers: headers({ "content-type": "application/json" }),
-    body: JSON.stringify({ model, input_audio: { data: Buffer.from(bytes).toString("base64"), format: EXT[type.split("/")[1]] || "webm" } }),
-  });
+    body: JSON.stringify({ model, input_audio: { data: b64, format }, ...(language ? { language } : {}) }),
+  }, STT_OPTS);
   if (!res.ok) throw await failure("Speech-to-text", model, res);
-  return ((await res.json()).text || "").trim();
+  const data = await res.json().catch(() => ({}));
+  return String(data.text ?? data.transcript ?? "").trim();
+}
+
+/** Alternativa: un modelo de chat gratuito que acepta audio, al que se le pide solo la transcripción. */
+async function sttViaChat(model, b64, format) {
+  const res = await fetchRetry(`${OPENROUTER}/chat/completions`, {
+    method: "POST",
+    headers: headers({ "content-type": "application/json" }),
+    body: JSON.stringify({
+      model,
+      max_tokens: 4096,
+      temperature: 0,
+      messages: [
+        { role: "system", content: "You are a speech-to-text engine. Output ONLY the verbatim transcript of the audio, in the language spoken, with natural punctuation. No comments, no quotes, no translation. If there is no speech, output nothing." },
+        { role: "user", content: [{ type: "text", text: "Transcribe this audio." }, { type: "input_audio", input_audio: { data: b64, format } }] },
+      ],
+    }),
+  }, STT_OPTS);
+  if (!res.ok) throw await failure("Speech-to-text (chat)", model, res);
+  const data = await res.json().catch(() => ({}));
+  return String(data.choices?.[0]?.message?.content ?? "").trim();
+}
+
+/**
+ * Voz a texto. Prueba el modelo dedicado y, si falla, los modelos de chat con audio.
+ * Devuelve { text, model }. Texto vacío = no se detectó voz (lo decide el llamador).
+ * Los errores de clave o de créditos se devuelven al instante (otro modelo no los arreglaría).
+ */
+export async function transcribe(bytes, mime = "audio/webm", { language } = {}) {
+  if (!bytes?.byteLength) throw httpErr(400, "bad_request", "Empty audio");
+  if (bytes.byteLength > MAX_AUDIO) throw httpErr(413, "too_large", "Audio too large (max 4 MB)");
+  const b64 = Buffer.from(bytes).toString("base64");
+  const format = audioFormat(mime);
+  const lang = typeof language === "string" && /^[a-z]{2}$/i.test(language) ? language.toLowerCase() : undefined;
+  const attempts = [[sttModel(), () => sttDedicated(sttModel(), b64, format, lang)], ...sttFallbacks().map((m) => [m, () => sttViaChat(m, b64, format)])];
+  let first, empty = false;
+  const t0 = Date.now();
+  for (const [model, run] of attempts) {
+    if (first && Date.now() - t0 > STT_BUDGET_MS) break;
+    try {
+      const text = await run();
+      if (text) return { text, model };
+      empty = true; // sin texto: puede ser silencio o un formato que ese modelo no entiende; se prueba el siguiente
+    } catch (e) {
+      first ??= e;
+      if (["upstream_auth", "upstream_credits"].includes(e.code) || e.status === 413) throw e;
+    }
+  }
+  if (empty) return { text: "", model: attempts[0][0] };
+  throw first;
 }
 
 /** Texto a voz: devuelve la Response de OpenRouter, cuyo cuerpo es audio MP3 en stream. */
