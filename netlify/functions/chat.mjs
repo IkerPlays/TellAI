@@ -1,9 +1,9 @@
-// POST /api/chat (web, con sesión)  { chatId?, message }  ->  stream SSE; cabecera x-chat-id
-// El historial vive en Firebase: se carga, se envía a Qwen3-Coder y se guarda al terminar el stream.
+// POST /api/chat (web, con sesión)  { chatId?, message, model?, regenerate? }  ->  stream SSE; cabeceras x-chat-id y x-model
+// El historial vive en Firebase: se carga, se envía al modelo elegido y se guarda al terminar el stream.
 import { db } from "../lib/db.mjs";
 import { handle, readJson, httpErr, CHAT_ID } from "../lib/http.mjs";
 import { requireSameOrigin, requireUser, rateLimit, randomId } from "../lib/session.mjs";
-import { chatUpstream, cleanMessages } from "../lib/ai.mjs";
+import { chatUpstream, cleanMessages, resolveModel } from "../lib/ai.mjs";
 
 const MAX_STORED = 400;
 const MAX_MESSAGE = 20_000;
@@ -24,12 +24,14 @@ export default handle(async (req) => {
   let id = body.chatId;
   let history = [];
   let title;
+  let chatModel; // modelo guardado en el chat
   if (id) {
     if (!CHAT_ID.test(id)) throw httpErr(400, "bad_request", "Invalid chat id");
     const [meta, msgs] = await Promise.all([db.get(`chatIndex/${uid}/${id}`), db.get(`chatData/${uid}/${id}`)]);
     if (!meta) throw httpErr(404, "not_found", "Chat not found");
     history = msgs || [];
     title = meta.title;
+    chatModel = meta.model;
     if (history.length >= MAX_STORED) throw httpErr(400, "chat_full", "Chat is full, start a new one");
   } else {
     id = randomId(9);
@@ -44,12 +46,15 @@ export default handle(async (req) => {
   } else {
     stored = [...history, { role: "user", content: text }];
   }
-  const upstream = await chatUpstream(cleanMessages(stored), { stream: true });
+  // Modelo: el pedido; si no, el del chat; si no, el de por defecto. Un modelo guardado que ya no exista se ignora.
+  let model;
+  try { model = resolveModel(body.model ?? chatModel); } catch (e) { if (body.model) throw e; model = resolveModel(); }
+  const upstream = await chatUpstream(cleanMessages(stored), { stream: true, model });
 
   const save = (msgs) =>
     db.update({
       [`chatData/${uid}/${id}`]: msgs,
-      [`chatIndex/${uid}/${id}`]: { title, updatedAt: Date.now() },
+      [`chatIndex/${uid}/${id}`]: { title, model, updatedAt: Date.now() },
     });
   const savedUser = save(stored).catch(() => {}); // no bloquea el stream
 
@@ -76,7 +81,7 @@ export default handle(async (req) => {
   });
 
   return new Response(upstream.body.pipeThrough(tap), {
-    headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-chat-id": id },
+    headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-chat-id": id, "x-model": model },
   });
 });
 

@@ -105,6 +105,29 @@ export function rateLimit(key, limit, windowMs = 60_000) {
 export const rateLimitIp = (req, scope, limit, windowMs) => rateLimit(`${scope}:${clientIp(req)}`, limit, windowMs);
 
 // --- claves de API ----------------------------------------------------
+/** Anota el uso de una API key (contador y última vez). No debe romper la petición si falla. */
+export const touchKey = (uid, id) =>
+  db
+    .update({ [`userKeys/${uid}/${id}/lastUsed`]: Date.now(), [`userKeys/${uid}/${id}/uses`]: { ".sv": { increment: 1 } } })
+    .catch(() => {});
+
+/**
+ * Autentica una petición que puede venir de la web (cookie de sesión, mismo origen) o de código
+ * (Authorization: Bearer tk_...). Aplica el límite de peticiones. Devuelve { uid, keyId? }.
+ */
+export async function requireUserOrKey(req, scope, limit) {
+  if (req.headers.get("authorization")) {
+    const { uid, id } = await requireApiKey(req);
+    rateLimit(`${scope}:key:${id}`, limit);
+    await touchKey(uid, id);
+    return { uid, keyId: id };
+  }
+  requireSameOrigin(req);
+  const { uid } = await requireUser(req);
+  rateLimit(`${scope}:${uid}`, limit);
+  return { uid };
+}
+
 /** Valida "Authorization: Bearer tk_..." y devuelve { uid, id }. */
 export async function requireApiKey(req) {
   const given = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();

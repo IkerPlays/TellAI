@@ -1,13 +1,13 @@
 // POST /api/call  (código / programas externos)  Authorization: Bearer tk_...
 // Entradas: JSON { prompt?, messages?, audio_base64?, audio_mime? }  o  multipart (audio, prompt)
-// Opciones (JSON): stream (bool), max_tokens (1-4096), temperature (0-2)
+// Opciones (JSON): model (ver GET /api/models), stream (bool), max_tokens (1-16384), temperature (0-2)
+// Multipart: campos prompt, audio, model
 // Respuesta: { transcript: string|null, reply: string, model: string }
 // Con stream:true: SSE en formato OpenAI (data: {choices:[{delta:{content}}]} ... data: [DONE]);
 //   si había audio, el primer evento es "event: transcript" con { transcript }.
-import { db } from "../lib/db.mjs";
 import { handle, json, httpErr, readJson } from "../lib/http.mjs";
-import { requireApiKey, rateLimit } from "../lib/session.mjs";
-import { cleanMessages, chatText, chatUpstream, transcribe } from "../lib/ai.mjs";
+import { requireApiKey, rateLimit, touchKey } from "../lib/session.mjs";
+import { cleanMessages, chatText, chatUpstream, transcribe, resolveModel } from "../lib/ai.mjs";
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw httpErr(405, "bad_request", "Use POST");
@@ -18,6 +18,7 @@ export default handle(async (req) => {
   if ((req.headers.get("content-type") || "").includes("multipart/form-data")) {
     const form = await req.formData();
     prompt = String(form.get("prompt") || "");
+    opts = { model: form.get("model") || undefined };
     const file = form.get("audio");
     if (file && typeof file !== "string") {
       audio = await file.arrayBuffer();
@@ -28,13 +29,14 @@ export default handle(async (req) => {
     prompt = typeof body.prompt === "string" ? body.prompt : "";
     messages = Array.isArray(body.messages) ? body.messages : [];
     stream = body.stream === true;
-    opts = { maxTokens: body.max_tokens, temperature: body.temperature };
+    opts = { model: body.model, maxTokens: body.max_tokens, temperature: body.temperature };
     if (body.audio_base64) {
       audio = Buffer.from(String(body.audio_base64), "base64");
       mime = body.audio_mime || mime;
     }
   }
 
+  resolveModel(opts.model); // falla pronto (400) antes de gastar la transcripción
   let transcript = null;
   if (audio) {
     transcript = await transcribe(audio, mime);
@@ -44,9 +46,7 @@ export default handle(async (req) => {
   if (prompt) chat.push({ role: "user", content: prompt });
   if (!chat.length) throw httpErr(400, "bad_request", "Send prompt, messages or audio");
 
-  const usage = db
-    .update({ [`userKeys/${uid}/${id}/lastUsed`]: Date.now(), [`userKeys/${uid}/${id}/uses`]: { ".sv": { increment: 1 } } })
-    .catch(() => {});
+  const usage = touchKey(uid, id);
 
   if (stream) {
     const [upstream] = await Promise.all([chatUpstream(cleanMessages(chat), { ...opts, stream: true }), usage]);
@@ -57,7 +57,7 @@ export default handle(async (req) => {
       },
     });
     return new Response(upstream.body.pipeThrough(head), {
-      headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" },
+      headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no", "x-model": upstream.model },
     });
   }
 

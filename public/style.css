@@ -42,6 +42,9 @@ select { padding: 6px 8px; } input { padding: 9px 12px; width: 100%; }
 #user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#model { margin-left: auto; max-width: 52%; min-width: 0; text-overflow: ellipsis; font-size: 13px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel2); color: var(--fg); }
+#model:disabled { opacity: .6; }
+.icon.speaking { color: var(--accent); }
 #chat header { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
 #chat h1 { margin: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #menu { display: none; }

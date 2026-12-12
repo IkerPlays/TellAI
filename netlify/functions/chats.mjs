@@ -21,7 +21,7 @@ export default handle(async (req) => {
   if (req.method === "GET") {
     const [meta, messages] = await Promise.all([db.get(`chatIndex/${uid}/${id}`), db.get(`chatData/${uid}/${id}`)]);
     if (!meta) throw httpErr(404, "not_found", "Chat not found");
-    return json({ id, title: meta.title, messages: messages || [] });
+    return json({ id, title: meta.title, model: meta.model || null, messages: messages || [] });
   }
 
   if (req.method === "PATCH") {

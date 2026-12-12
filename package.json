@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "TellAI: chat con Qwen3-Coder + voz a texto con Whisper, en web y por API (/api/call)",
+  "description": "TellAI: chat con selector de modelos + voz a texto y texto a voz, en web y por API (/api/call)",
   "engines": { "node": ">=18" }
 }

@@ -64,6 +64,7 @@
         "$chatId": {
           ".validate": "newData.hasChildren(['title', 'updatedAt'])",
           "title": { ".validate": "newData.isString() && newData.val().length <= 80" },
+          "model": { ".validate": "newData.isString() && newData.val().length <= 100" },
           "updatedAt": { ".validate": "newData.isNumber()" },
           "$other": { ".validate": false }
         }

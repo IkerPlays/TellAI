@@ -6,7 +6,8 @@ const app = $("#app"), log = $("#log"), form = $("#form"), input = $("#input");
 const micBtn = $("#mic"), sendBtn = $("#send"), chatsEl = $("#chats"), titleEl = $("#title");
 const authDlg = $("#auth"), keysDlg = $("#keys");
 
-const state = { user: null, chats: [], chatId: null, busy: false, abort: null };
+const state = { user: null, chats: [], chatId: null, busy: false, abort: null, models: [], model: null };
+const modelSel = $("#model");
 
 // ---------- API ----------
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -109,12 +110,67 @@ function typingDots(el) {
   s.innerHTML = "<i></i><i></i><i></i>";
   el.replaceChildren(s);
 }
+// ---------- Modelos ----------
+const MODEL_KEY = "tellai.model";
+async function loadModels() {
+  try {
+    const data = await api("models");
+    state.models = data.chat;
+    modelSel.replaceChildren(...data.chat.map((m) => { const o = document.createElement("option"); o.value = m.id; o.textContent = m.name; return o; }));
+    const saved = localStorage.getItem(MODEL_KEY);
+    setModel(data.chat.some((m) => m.id === saved) ? saved : data.default);
+  } catch { modelSel.disabled = true; }
+}
+function setModel(id) {
+  if (!state.models.some((m) => m.id === id)) return;
+  state.model = id; modelSel.value = id;
+}
+modelSel.addEventListener("change", () => { state.model = modelSel.value; localStorage.setItem(MODEL_KEY, state.model); });
+
+// ---------- Leer en voz alta (texto a voz) ----------
+let player = null; // { audio, btn }
+const audioCache = new Map(); // texto -> URL blob
+function speakText(raw) {
+  return raw.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`([^`]*)`/g, "$1").replace(/\*\*/g, "").replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim().slice(0, 4000);
+}
+function stopSpeaking() {
+  if (!player) return;
+  player.audio.pause(); player.btn.classList.remove("speaking"); player.btn.title = t("speak"); player = null;
+}
+async function speak(btn, raw) {
+  if (player?.btn === btn) return stopSpeaking();
+  stopSpeaking();
+  const text = speakText(raw);
+  if (!text) return;
+  btn.classList.add("speaking"); btn.title = t("speaking");
+  try {
+    let url = audioCache.get(text);
+    if (!url) {
+      const res = await fetch("/api/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(60_000) })
+        .catch(() => { throw new Error(t("err_network")); });
+      if (!res.ok) throw apiError(await res.json().catch(() => ({})), res.status);
+      url = URL.createObjectURL(await res.blob());
+      audioCache.set(text, url);
+      if (audioCache.size > 8) { const [k, v] = audioCache.entries().next().value; URL.revokeObjectURL(v); audioCache.delete(k); }
+    }
+    const audio = new Audio(url);
+    player = { audio, btn };
+    audio.addEventListener("ended", () => { if (player?.audio === audio) stopSpeaking(); });
+    await audio.play();
+  } catch (e) {
+    stopSpeaking(); btn.classList.remove("speaking"); btn.title = t("speak");
+    const bar = btn.closest(".msg");
+    bar?.insertAdjacentElement("afterend", Object.assign(document.createElement("div"), { className: "msg assistant error-msg", textContent: e.message }));
+    setTimeout(() => document.querySelectorAll(".msg.error-msg").forEach((x) => { if (!x.querySelector(".actions") && x.previousElementSibling === bar) x.remove(); }), 6000);
+  }
+}
+
 // Acciones (copiar / regenerar) solo en la ultima respuesta del asistente.
 function decorate(el) {
   log.querySelectorAll(".actions").forEach((a) => a.remove());
   if (!el || !el.classList.contains("assistant") || el.classList.contains("error-msg") || !el.textContent.trim()) return;
   const bar = document.createElement("div"); bar.className = "actions";
-  for (const [act, icon, key] of [["copy-msg", "copy", "copy"], ["regen", "refresh", "regenerate"]]) {
+  for (const [act, icon, key] of [["copy-msg", "copy", "copy"], ["speak", "speaker", "speak"], ["regen", "refresh", "regenerate"]]) {
     const b = document.createElement("button");
     b.type = "button"; b.className = "icon"; b.dataset.act = act; b.title = t(key);
     b.setAttribute("aria-label", b.title);
@@ -145,6 +201,8 @@ log.addEventListener("click", async (e) => {
     await navigator.clipboard.writeText((msg._raw || msg.textContent).trim()).catch(() => {});
     act.title = t("copied");
     setTimeout(() => (act.title = t("copy")), 1500);
+  } else if (act.dataset.act === "speak") {
+    speak(act, msg._raw || msg.textContent);
   } else if (act.dataset.act === "regen" && !state.busy && state.chatId) {
     msg.remove();
     send("", { regenerate: true });
@@ -219,6 +277,7 @@ async function openChat(id) {
   const data = await api(`chats/${id}`);
   state.chatId = id;
   setTitle(data.title);
+  if (data.model) setModel(data.model);
   log.replaceChildren();
   data.messages.forEach((m) => addMsg(m.role, m.content));
   decorate(log.lastElementChild);
@@ -229,6 +288,8 @@ async function openChat(id) {
 function newChat() {
   if (state.busy) return;
   state.chatId = null;
+  stopSpeaking();
+  setModel(localStorage.getItem(MODEL_KEY) || state.model);
   setTitle("TellAI");
   showHint();
   renderChats();
@@ -262,7 +323,7 @@ async function send(text, { regenerate = false } = {}) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chatId: state.chatId, message: text, regenerate }),
+      body: JSON.stringify({ chatId: state.chatId, message: text, regenerate, model: state.model }),
       signal: state.abort.signal,
     }).catch((e) => { if (e.name === "AbortError") throw e; throw new Error(t("err_network")); });
     if (!res.ok) throw apiError(await res.json().catch(() => ({})), res.status);
@@ -523,6 +584,7 @@ async function start(user) {
   state.user = user;
   $("#user-name").textContent = user.name;
   app.hidden = false;
+  await loadModels();
   newChat();
   try { await loadChats(); } catch (e) { addMsg("assistant", handleError(e), "error-msg"); }
 }
