@@ -6,14 +6,17 @@ export const json = (data, status = 200, headers = {}) =>
   });
 
 /** Error con código estable (el cliente lo traduce) y mensaje en inglés. */
-export const httpErr = (status, code, message = code) => Object.assign(new Error(message), { status, code });
+export const httpErr = (status, code, message = code, detail) => Object.assign(new Error(message), { status, code, detail });
 
 export const handle = (fn) => async (req) => {
   try {
     return await fn(req);
   } catch (e) {
     if (!e.status) console.error(e);
-    return json({ error: e.status ? e.message : "Internal error", code: e.code || "server" }, e.status || 500);
+    return json(
+      { error: e.status ? e.message : "Internal error", code: e.code || "server", ...(e.detail ? { detail: e.detail } : {}) },
+      e.status || 500,
+    );
   }
 };
 

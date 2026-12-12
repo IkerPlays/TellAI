@@ -166,3 +166,5 @@ dialog input:focus-visible { outline: none; border-color: var(--accent); box-sha
 /* La burbuja del usuario se ajusta al contenido y se alinea a la derecha de la columna */
 #log > .msg.user { width: fit-content; max-width: min(80%, 640px); margin-left: auto; margin-right: max(0px, calc((100% - 820px) / 2)); }
 @media (max-width: 760px) { #log > .msg.user { max-width: 88%; margin-right: 0; } }
+
+.msg .detail { font-size: 12px; color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-word; }

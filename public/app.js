@@ -36,6 +36,7 @@ function apiError(data, status) {
   const e = new Error((data.code && t(`err_${data.code}`, "")) || t("err_generic"));
   e.status = status;
   e.code = data.code;
+  e.detail = data.detail; // texto del proveedor del modelo, para diagnosticar
   return e;
 }
 function handleError(e) {
@@ -91,6 +92,17 @@ function addMsg(role, text = "", cls = "") {
   log.appendChild(el);
   log.scrollTop = log.scrollHeight;
   return el;
+}
+// Mensaje de error en el chat; si el servidor dio detalle del proveedor se muestra debajo, en pequeño.
+function showError(el, e) {
+  renderMessage(el, handleError(e));
+  el.classList.add("error-msg");
+  if (e.detail) {
+    const d = document.createElement("p");
+    d.className = "detail";
+    d.textContent = `${t("details")}: ${e.detail}`;
+    el.appendChild(d);
+  }
 }
 function typingDots(el) {
   const s = document.createElement("span"); s.className = "typing";
@@ -286,7 +298,7 @@ async function send(text, { regenerate = false } = {}) {
   } catch (e) {
     cancelAnimationFrame(raf);
     if (e.name === "AbortError") { if (reply) { paint(); decorate(botEl); } else botEl.remove(); }
-    else { renderMessage(botEl, handleError(e)); botEl.classList.add("error-msg"); }
+    else { showError(botEl, e); }
   } finally {
     state.abort = null;
     setBusy(false);
