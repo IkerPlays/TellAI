@@ -82,6 +82,7 @@ export function parseTools(tools, toolChoice) {
  * no choca con el tiempo maximo de la funcion. Los errores ANTES de empezar siguen dando su estado HTTP; los de despues
  * se devuelven como {"error": ...} dentro del mismo JSON.
  */
+const DEADLINE_MS = Number(process.env.OAI_DEADLINE_MS) || 26000;
 function assembleJson(upstream, model) {
   const enc = new TextEncoder();
   return new Response(
@@ -90,9 +91,12 @@ function assembleJson(upstream, model) {
         const beat = setInterval(() => { try { ctl.enqueue(enc.encode(" ")); } catch {} }, 4000);
         let content = "", reasoning = "", finish = null, usage = null, created = Math.floor(Date.now() / 1000), cid = "chatcmpl-tellai";
         const calls = [];
+        let late = false, stopT;
         try {
           const reader = upstream.body.getReader(), dec = new TextDecoder();
           let buf = "";
+          // Netlify corta las funciones a ~30 s: antes de eso se responde con un JSON valido en lugar de dejar la conexion cortada.
+          stopT = setTimeout(() => { late = true; reader.cancel().catch(() => {}); }, DEADLINE_MS);
           for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
@@ -119,12 +123,20 @@ function assembleJson(upstream, model) {
               }
             }
           }
+          clearTimeout(stopT);
+          if (late) {
+            clearInterval(beat);
+            const m = "[TellAI] El modelo tardo mas de " + Math.round(DEADLINE_MS / 1000) + " s en responder (limite de la funcion). Prueba otra vez, usa un modelo mas rapido (por ejemplo ~recursive/flint-latest:free) o pide algo mas pequeno.";
+            ctl.enqueue(enc.encode(JSON.stringify({ id: cid, object: "chat.completion", created, model, choices: [{ index: 0, message: { role: "assistant", content: (content ? content + "\n\n" : "") + m }, finish_reason: "stop" }] })));
+            ctl.close(); return;
+          }
           const real = calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}_${Math.random().toString(36).slice(2, 10)}` }));
           const message = { role: "assistant", content: content || (real.length ? null : ""), ...(real.length ? { tool_calls: real } : {}) };
           clearInterval(beat);
           ctl.enqueue(enc.encode(JSON.stringify({ id: cid, object: "chat.completion", created, model, choices: [{ index: 0, message, finish_reason: real.length ? "tool_calls" : finish || "stop" }], ...(usage ? { usage } : {}) })));
         } catch (e) {
           clearInterval(beat);
+          clearTimeout(stopT);
           console.error("[openai] assemble", e?.message);
           ctl.enqueue(enc.encode(JSON.stringify({ error: { message: e?.status ? e.message : "Upstream stream failed", type: "api_error", code: e?.code || "upstream" } })));
         }
@@ -155,7 +167,7 @@ export default async (req) => {
       const stream = body.stream === true;
       const [upstream] = await Promise.all([
         // Con el mismo flujo para stream y no-stream: siempre se pide stream al modelo (ver assembleJson).
-        chatUpstream(messages, { model: body.model, stream: true, maxTokens: body.max_tokens ?? body.max_completion_tokens, temperature: body.temperature, systemRaw: system || undefined, tools, toolChoice }),
+        chatUpstream(messages, { model: body.model, stream: true, maxTokens: body.max_tokens ?? body.max_completion_tokens, temperature: body.temperature, systemRaw: system || undefined, tools, toolChoice, reasoningEffort: body.reasoning_effort || (stream ? undefined : "low") }),
         touchKey(uid, id),
       ]);
       if (stream) return new Response(upstream.body, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });

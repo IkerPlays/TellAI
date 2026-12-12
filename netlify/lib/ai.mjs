@@ -91,7 +91,7 @@ async function failure(label, model, res, provider = "openrouter") {
 /** Chat con el modelo elegido (con stream devuelve la Response de OpenRouter). */
 // Opciones extra (puente OpenAI): systemRaw = prompt del sistema del cliente tal cual (sin el de TellAI);
 // tools/toolChoice = llamadas a funciones, que se reenvian al modelo.
-export async function chatUpstream(messages, { model, stream = false, maxTokens, temperature, instructions, systemRaw, tools, toolChoice } = {}) {
+export async function chatUpstream(messages, { model, stream = false, maxTokens, temperature, instructions, systemRaw, tools, toolChoice, reasoningEffort } = {}) {
   const id = resolveModel(model);
   const res = await fetchRetry(`${OPENROUTER}/chat/completions`, {
     method: "POST",
@@ -104,6 +104,7 @@ export async function chatUpstream(messages, { model, stream = false, maxTokens,
       max_tokens: clamp(maxTokens, 1, 16384, tools ? 8192 : 4096),
       temperature: clamp(temperature, 0, 2, 0.4),
       ...(tools ? { tools, tool_choice: toolChoice ?? "auto" } : {}),
+      ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
     }),
   });
   if (!res.ok) throw await failure("Chat model", id, res);
