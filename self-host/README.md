@@ -1,6 +1,6 @@
 # Alojar los modelos tú mismo
 
-Levanta **Qwen3-Coder 30B** (Ollama) y **Whisper** (Speaches) en tu propia máquina o VPS, detrás de una pasarela (Caddy) que exige una clave. Expone una API compatible con OpenAI que TellAI usa en lugar de Hugging Face.
+Levanta **Qwen3-Coder 30B** (Ollama) y **Whisper** (Speaches) en tu propia máquina o VPS, detrás de una pasarela (Caddy) que exige una clave. Expone una API compatible con OpenAI que TellAI usa en lugar de OpenRouter.
 
 Los modelos no pueden vivir en Netlify ni en el repositorio: el 30B pesa ~19 GB (cuantizado) y las funciones de Netlify tienen ~1 GB de RAM, sin GPU y 10-26 s de límite.
 
@@ -47,7 +47,7 @@ Luego, en Netlify (Environment variables):
 | `STT_API_KEY` | tu `SELF_HOST_KEY` |
 | `STT_MODEL` | `deepdml/faster-whisper-large-v3-turbo-ct2` |
 
-Redespliega el sitio. Con `STT_BASE_URL` fuera, Whisper vuelve a Hugging Face; con `CODER_BASE_URL` fuera, el código también.
+Redespliega el sitio. Si quitas `STT_BASE_URL` (o `CODER_BASE_URL`), esa parte vuelve a OpenRouter.
 
 ## Qué está verificado
 

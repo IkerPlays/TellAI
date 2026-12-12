@@ -4,8 +4,8 @@ Chat de programación con voz, en web y por API. Desplegado en Netlify (`tellai-
 
 | Función | Modelo | Vía |
 |---|---|---|
-| Código / chat | `Qwen/Qwen3-Coder-30B-A3B-Instruct` | Hugging Face Inference Providers |
-| Voz a texto | Whisper (`openai/whisper-large-v3-turbo`) | Hugging Face Inference Providers |
+| Código / chat | `qwen/qwen3-coder-30b-a3b-instruct` (Qwen3-Coder 30B) | OpenRouter |
+| Voz a texto | `openai/whisper-large-v3-turbo` (Whisper) | OpenRouter |
 | Cuentas, claves API, chats | Firebase Realtime Database | REST con cuenta de servicio |
 
 Los modelos no corren en Netlify (un 30B no cabe en una función): se llaman por API.
@@ -33,12 +33,12 @@ Site settings, Environment variables:
 
 | Variable | Valor |
 |---|---|
-| `HF_TOKEN` | Token de Hugging Face con permiso *Make calls to Inference Providers* |
+| `OPENROUTER_API_KEY` | Clave de https://openrouter.ai/settings/keys (sirve para el chat y para Whisper; hace falta saldo en la cuenta) |
 | `FIREBASE_DB_URL` | URL de la base, p. ej. `https://TU-PROYECTO-default-rtdb.firebaseio.com` |
 | `FIREBASE_CLIENT_EMAIL` | `client_email` de la cuenta de servicio |
 | `FIREBASE_PRIVATE_KEY` | `private_key` completa (con los `\n`) |
 | `FIREBASE_PROJECT_ID` | Opcional: por defecto se toma del correo de la cuenta de servicio |
-| `CODER_MODEL`, `CODER_BASE_URL`, `CODER_API_KEY`, `STT_MODEL`, `STT_BASE_URL`, `STT_API_KEY` | Opcionales: cambiar de modelo o de proveedor (ver *Modelos y proveedores*) |
+| `CODER_MODEL`, `STT_MODEL`, `CODER_BASE_URL`, `CODER_API_KEY`, `STT_BASE_URL`, `STT_API_KEY` | Opcionales: cambiar de modelo o de proveedor (ver *Modelos y proveedores*) |
 
 (Alternativa: una sola variable `FIREBASE_SERVICE_ACCOUNT` con el JSON entero. Netlify limita el total de variables a 4 KB, por eso se recomiendan las dos separadas.)
 
@@ -56,36 +56,23 @@ Conecta el repo a Netlify; `netlify.toml` ya define `public/` y `netlify/functio
 
 ## Modelos y proveedores
 
-Por defecto TellAI llama a Hugging Face Inference Providers. Ojo: esos proveedores son **de pago** (Qwen3-Coder-30B lo sirve solo Amazon Bedrock) y una cuenta gratuita de Hugging Face tiene unos créditos mensuales muy pequeños. Cuando se agotan, o si el token no tiene el permiso *Make calls to Inference Providers*, el chat dice que el modelo no está disponible.
+Todo pasa por **OpenRouter** con una sola clave (`OPENROUTER_API_KEY`):
 
-**Cómo ver el motivo real:** el mensaje de error del chat indica la causa (sin créditos, token rechazado) y, debajo, el texto del proveedor. Los fallos también quedan en los logs de las funciones de Netlify con el prefijo `[ai]`.
+- **Chat:** `POST /api/v1/chat/completions` con `qwen/qwen3-coder-30b-a3b-instruct` (contexto de 262k, unos 0,15 USD por millón de tokens de entrada y 0,6 de salida).
+- **Voz a texto:** `POST /api/v1/audio/transcriptions` con `openai/whisper-large-v3-turbo`. El audio viaja en base64 y el formato se deduce del navegador (`webm`, o `m4a` en Safari).
 
-**Cómo cambiar de modelo o de proveedor** (variables de entorno en Netlify, sin tocar código):
+OpenRouter es de pago: la cuenta necesita saldo. Si falta, o si la clave no es válida, el chat lo dice (error "sin créditos" o "clave rechazada") y muestra debajo el texto de OpenRouter. Los fallos también quedan en los logs de las funciones de Netlify con el prefijo `[ai]`.
+
+**Cambiar de modelo o de proveedor** (variables de entorno en Netlify, sin tocar código):
 
 | Variable | Qué hace |
 |---|---|
-| `CODER_MODEL` | Modelo de código. Admite varios separados por coma: se prueban en orden si el anterior falla. |
-| `CODER_BASE_URL` | URL base de cualquier API compatible con OpenAI (OpenRouter, Together, tu servidor...). Por defecto, el router de Hugging Face. |
-| `CODER_API_KEY` | Clave de ese proveedor (por defecto se usa `HF_TOKEN`). |
-| `STT_MODEL` | Modelo de voz a texto. |
-| `STT_BASE_URL` | URL base de una API de transcripción compatible con OpenAI (`/audio/transcriptions`): Groq, OpenAI, tu servidor. Por defecto, Hugging Face. |
-| `STT_API_KEY` | Clave de ese proveedor. |
+| `CODER_MODEL` | Modelo de código. Admite varios separados por coma: se prueban en orden si el anterior falla (p. ej. `qwen/qwen3-coder-30b-a3b-instruct,qwen/qwen3-coder`). |
+| `STT_MODEL` | Modelo de voz a texto. Los de Whisper en OpenRouter: `openai/whisper-large-v3-turbo`, `openai/whisper-large-v3`, `openai/whisper-1`. |
+| `CODER_BASE_URL`, `CODER_API_KEY` | Usar otra API de chat compatible con OpenAI (Together, tu servidor...) en lugar de OpenRouter. |
+| `STT_BASE_URL`, `STT_API_KEY` | Usar otra API de transcripción compatible con OpenAI (`/audio/transcriptions`, multipart): Groq, OpenAI, tu servidor. |
 
-Ejemplos:
-
-```
-# Qwen3-Coder 30B por OpenRouter
-CODER_BASE_URL=https://openrouter.ai/api/v1
-CODER_API_KEY=sk-or-...
-CODER_MODEL=qwen/qwen3-coder-30b-a3b-instruct
-
-# Whisper por Groq
-STT_BASE_URL=https://api.groq.com/openai/v1
-STT_API_KEY=gsk_...
-STT_MODEL=whisper-large-v3-turbo
-```
-
-**Alojarlo tú:** no es posible dentro de Netlify ni del repositorio (el modelo pesa ~19 GB y las funciones tienen ~1 GB de RAM, sin GPU). La carpeta [`self-host/`](self-host/README.md) levanta Qwen3-Coder y Whisper con Docker en tu máquina o VPS, detrás de una pasarela con clave.
+**Alojarlo tú:** no es posible dentro de Netlify ni del repositorio (el modelo pesa ~19 GB y las funciones tienen ~1 GB de RAM, sin GPU). La carpeta [`self-host/`](self-host/README.md) levanta Qwen3-Coder y Whisper con Docker en tu máquina o VPS, detrás de una pasarela con clave, y se conecta con las variables anteriores.
 
 ## Usar la API desde código
 
@@ -120,7 +107,7 @@ curl -N https://tellai-web.netlify.app/api/call \
 
 Respuesta: `{ "transcript": "..." | null, "reply": "...", "model": "..." }`
 
-Límites: audio hasta 10 MB, 30 mensajes de contexto, 30 llamadas por minuto y clave.
+Límites: audio hasta 4 MB (Netlify limita el cuerpo de una función a 6 MB y el base64 añade un 33 %), 30 mensajes de contexto, 30 llamadas por minuto y clave.
 
 ## Reglas de la base de datos
 
